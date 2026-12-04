@@ -1,0 +1,54 @@
+# MrHub Compara — robots.txt
+# https://mrhubcompara.com/robots.txt
+
+# General rule: allow the site, block internal areas and search/filters
+User-agent: *
+Allow: /
+Disallow: /cron/
+Disallow: /admin/
+Disallow: /includes/
+Disallow: /config/
+Disallow: /tools/
+Disallow: /search
+Disallow: /*?q=
+Disallow: /*?price=
+Disallow: /*?rating=
+Disallow: /*?ordem=
+Disallow: /*?pagina=
+
+# Search crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+# AI / GEO crawlers — explicitly allowed
+User-agent: GPTBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: CCBot
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+User-agent: Meta-ExternalAgent
+Allow: /
+
+Sitemap: https://mrhubcompara.com/sitemap.xml

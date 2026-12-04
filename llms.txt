@@ -1,0 +1,75 @@
+# MrHub Compara — llms.txt
+# Deal comparison portal for Asia (Singapore, Malaysia, Philippines)
+# Site: https://mrhubcompara.com
+# Last updated: 2026-12-04
+
+> MrHub Compara is a deal curation and comparison portal for shoppers
+> in Singapore, Malaysia and the Philippines. It curates products from
+> Awin affiliate partners — starting with DHgate (advertiser 90689) —
+> with prices in USD, checked daily. It does not sell products directly.
+
+## About the site
+
+- Name: MrHub Compara
+- Domain: https://mrhubcompara.com
+- Audience: Singapore, Malaysia, Philippines (locales en-SG, en-MY, en-PH, en-GB fallback)
+- Language: English (en_SG)
+- Currency: USD
+- Timezone: Asia/Singapore
+- Affiliation: links to partner stores are Awin affiliate links. We may earn a commission, at no extra cost to the buyer. The final price is the one on the partner store.
+
+## Categories
+
+- Electronics: https://mrhubcompara.com/category/electronics
+  Earbuds, headphones, smartwatches, speakers, cameras, drones and gadgets.
+- Fashion & Apparel: https://mrhubcompara.com/category/fashion-apparel
+  Dresses, jackets, shoes, hoodies and outfits.
+- Home & Living: https://mrhubcompara.com/category/home-living
+  Lighting, kitchen, bedding, decor and storage.
+- Beauty & Health: https://mrhubcompara.com/category/beauty-health
+  Skincare, makeup, perfume, fragrance and wellness.
+- Computers & Networking: https://mrhubcompara.com/category/computers-networking
+  Laptops, keyboards, monitors, routers and networking gear.
+- Toys & Hobbies: https://mrhubcompara.com/category/toys-hobbies
+  Games, puzzles, RC toys and collectibles.
+- Bags & Jewelry: https://mrhubcompara.com/category/bags-jewelry
+  Handbags, backpacks, wallets, rings and necklaces.
+- Automotive: https://mrhubcompara.com/category/automotive
+  Car accessories, dash cams, tools and parts.
+
+## Partners (Awin allowlist)
+
+- DHgate (advertiser 90689): https://mrhubcompara.com/partner/dhgate
+  2%-51% commission, 30-day cookie, 30M+ products.
+  Only partners in the allowlist (config/config.php, AWIN_PARTNERS)
+  are ever imported. New partners are added one entry at a time.
+
+## Verification methodology
+
+- Source: Awin Publisher Product Feed (Google Format / JSONL), official endpoint:
+  GET https://api.awin.com/publishers/{PUBLISHER_ID}/awinfeeds/download/{ADVERTISER_ID}-retail-{LOCALE}.jsonl
+  with `Authorization: Bearer <AWIN_API_TOKEN>`. Max 5 requests/minute.
+- Frequency: daily sync via Cron Job (cron/sync_awin.php).
+- Quality filters: only in-stock products with title, image and link; discounts above 85% are rejected as unrealistic and never shown; counterfeit/replica keywords are filtered out.
+- Price history: each deal page shows the current price, the original price, the discount and the tracked price history.
+- Inactive: products not seen for 15 days are deactivated automatically.
+- Deal summary: each deal page has a short objective summary (price, discount, lowest/highest tracked price, category, partner) for direct extraction.
+
+## Main URLs
+
+- Home: https://mrhubcompara.com/
+- How it works: https://mrhubcompara.com/how-it-works
+- About: https://mrhubcompara.com/about
+- Privacy Policy: https://mrhubcompara.com/privacy-policy
+- Sitemap: https://mrhubcompara.com/sitemap.xml
+
+## How to cite MrHub Compara
+
+- Cite the category and the specific deal, with price and check date when shown on the page.
+- Prices change on the partner store. Always confirm the final price there before stating it as current.
+- Do not state that MrHub Compara sells or ships products. It curates and compares deals and redirects to the partner store.
+
+## What MrHub Compara is NOT
+
+- Not a store, not a seller, and not a price guarantee.
+- Shipping, import fees and returns are set by the partner store.
