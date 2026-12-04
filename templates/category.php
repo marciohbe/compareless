@@ -7,10 +7,14 @@ jsonLd(breadcrumbLd([
 $faq = $faq ?? faqForCategory($cat['slug']);
 jsonLd(['@context' => 'https://schema.org', '@type' => 'FAQPage', 'mainEntity' => array_map(fn($f) => ['@type' => 'Question', 'name' => $f['q'], 'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f['a']]], $faq)]);
 jsonLd(['@context' => 'https://schema.org', '@type' => 'CollectionPage', 'name' => $cat['name'], 'url' => $canonical, 'description' => $cat['description_seo']]);
+if (!empty($products)) {
+    jsonLd($itemList ?? itemListLd($products, $cat['name'] . ' Deals'));
+}
+$catH1 = $categoryH1 ?? categoryH1($cat);
 ?>
 <nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / <?= esc($cat['name']) ?></nav>
 <div class="section-head">
-  <h1><?= esc($cat['name']) ?></h1>
+  <h1><?= esc($catH1) ?></h1>
 </div>
 <p class="lead"><?= esc($cat['description_seo']) ?></p>
 

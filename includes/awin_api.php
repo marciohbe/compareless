@@ -20,6 +20,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/seo.php';
 
 /** Build the Awin feed download URL for one allowlisted partner. */
 function awinFeedUrl(array $partner): string
@@ -168,6 +169,25 @@ function mapFeedRow(array $row, array $partner, array $categoryIds): array
         $sales = max(0, (int) $row['sales']);
     }
 
+    // Per-deal SEO (2026-12-04 audit): computed here so the cron
+    // stores clean_title / h1 / seo_title / seo_description /
+    // seo_keywords on INSERT and on every UPDATE.
+    $seoInput = [
+        'title' => $title,
+        'price_usd' => $price,
+        'discount_pct' => $discount,
+        'brand' => mb_substr(trim((string) ($row['brand'] ?? '')), 0, 150) ?: null,
+        'partner_name' => $partner['name'],
+        'category_name' => humanizeSlug($categorySlug),
+        'category_slug' => $categorySlug,
+        'description' => mb_substr(trim((string) ($row['description'] ?? '')), 0, 2000) ?: null,
+        'specs' => [
+            'google_product_category' => (string) ($row['google_product_category'] ?? ''),
+            'product_type' => (string) ($row['product_type'] ?? ''),
+        ],
+    ];
+    $seo = buildDealSeo($seoInput);
+
     return ['ok' => true, 'product' => [
         'awin_product_id'    => mb_substr($id, 0, 100),
         'title'              => $title,
@@ -177,18 +197,20 @@ function mapFeedRow(array $row, array $partner, array $categoryIds): array
         'price_usd'          => $price,
         'original_price_usd' => $original,
         'discount_pct'       => $discount,
-        'brand'              => mb_substr(trim((string) ($row['brand'] ?? '')), 0, 150) ?: null,
+        'brand'              => $seoInput['brand'],
         'image_url'          => mb_substr($image, 0, 500),
         'affiliate_link'     => mb_substr($deepLink, 0, 1000),
         'product_url'        => mb_substr($link, 0, 1000),
         'availability'       => $availability,
         'rating'             => $rating,
         'sales'              => $sales,
-        'description'        => mb_substr(trim((string) ($row['description'] ?? '')), 0, 2000) ?: null,
-        'specs'              => [
-            'google_product_category' => (string) ($row['google_product_category'] ?? ''),
-            'product_type'            => (string) ($row['product_type'] ?? ''),
-        ],
+        'description'        => $seoInput['description'],
+        'specs'              => $seoInput['specs'],
+        'clean_title'        => $seo['clean_title'],
+        'h1'                 => $seo['h1'],
+        'seo_title'          => $seo['seo_title'],
+        'seo_description'    => $seo['seo_description'],
+        'seo_keywords'       => $seo['seo_keywords'],
     ]];
 }
 

@@ -1,7 +1,8 @@
 # MrHub Compara — llms.txt
 # Deal comparison portal for Asia (Singapore, Malaysia, Philippines)
 # Site: https://mrhubcompara.com
-# Last updated: 2026-12-04
+# Last updated: 2026-12-04 (SEO/GEO audit: sitemap index, 5,000 URLs per
+# sitemap-deals-N.xml file, per-deal SEO fields)
 
 > MrHub Compara is a deal curation and comparison portal for shoppers
 > in Singapore, Malaysia and the Philippines. It curates products from
@@ -62,6 +63,9 @@
 - About: https://mrhubcompara.com/about
 - Privacy Policy: https://mrhubcompara.com/privacy-policy
 - Sitemap: https://mrhubcompara.com/sitemap.xml
+  (sitemap index: sitemap-pages.xml, sitemap-categories.xml,
+  sitemap-partners.xml and sitemap-deals-1.xml, sitemap-deals-2.xml,
+  ... — max 5,000 deal URLs per file, chunked by product id)
 
 ## How to cite MrHub Compara
 

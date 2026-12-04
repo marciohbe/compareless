@@ -1,6 +1,7 @@
 <?php include __DIR__ . '/header.php'; ?>
 <?php jsonLd(websiteLd()); ?>
 <?php jsonLd(organizationLd()); ?>
+<?php if (!empty($itemList)): jsonLd($itemList); endif; ?>
 
 <section class="hero">
   <div class="container">

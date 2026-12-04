@@ -20,6 +20,23 @@ function truncateWords(string $s, int $max): string
     return rtrim($cut, ' .,;:');
 }
 
+/**
+ * Truncate to a length inside [$min, $max]: cut at the last space
+ * in that range, so the result is never shorter than $min (when a
+ * space exists there) and never longer than $max.
+ */
+function truncateToRange(string $s, int $min, int $max): string
+{
+    $s = trim(preg_replace('/\s+/', ' ', $s) ?? '');
+    if (mb_strlen($s) <= $max) return $s;
+    $cut = mb_substr($s, 0, $max);
+    $pos = mb_strrpos($cut, ' ');
+    if ($pos !== false && $pos >= $min) {
+        return rtrim(mb_substr($cut, 0, $pos), ' .,;:');
+    }
+    return rtrim($cut, ' .,;:');
+}
+
 function optimizeTitle(string $base, int $max = 60): string
 {
     // Guarantees " | MrHub Compara" at the end, never over 60 chars.
@@ -35,24 +52,258 @@ function optimizeDesc(string $desc, int $max = 155): string
     return truncateWords(strip_tags($desc), $max);
 }
 
-/** Deal title: short title + price + discount, max 60 chars. */
+/** Stopwords removed when extracting keywords from a title. */
+const SEO_STOPWORDS = [
+    'a', 'an', 'the', 'with', 'for', 'and', 'or', 'of', 'in', 'on', 'to',
+    'by', 'at', 'from', 'is', 'are', 'new', 'set', 'pack', 'pcs', 'piece',
+];
+
+/**
+ * Clean a raw feed title for display (H1 / card / alt text):
+ * strip spam phrases (via cleanTitle), drop duplicate words
+ * (case-insensitive, first occurrence wins), max ~80 chars.
+ * Never returns the raw feed title unchanged when it contains
+ * spam or duplicates.
+ */
+function cleanDealTitle(string $raw, int $max = 80): string
+{
+    $s = cleanTitle($raw, 255);
+    // Extra filler that cleanTitle() does not strip.
+    $s = preg_replace('/\bdemo\b/i', ' ', $s) ?? $s;
+    $s = str_replace(['—', '–', '|', '*', '"', '”', '“'], ' ', $s);
+    $s = trim(preg_replace('/\s+/', ' ', $s) ?? '');
+    $s = trim($s, " .,;:!-");
+    if ($s === '') {
+        return 'Deal';
+    }
+    $words = preg_split('/\s+/', $s) ?: [];
+    $seen = [];
+    $out = [];
+    foreach ($words as $w) {
+        $key = mb_strtolower($w, 'UTF-8');
+        if (isset($seen[$key])) {
+            continue;
+        }
+        $seen[$key] = true;
+        $out[] = $w;
+    }
+    return truncateWords(implode(' ', $out), $max);
+}
+
+function humanizeSlug(string $slug): string
+{
+    return ucwords(str_replace('-', ' ', $slug));
+}
+
+/**
+ * Extract 5-8 deduped keywords for a deal.
+ * 2-word phrases from the cleaned title first, then brand,
+ * product_type, category + "deals", partner + "deals" and
+ * "Singapore deals". Padded with generic terms when short.
+ *
+ * @return string[] comma-ready keywords, 5-8 items
+ */
+function extractDealKeywords(array $p, string $cleanTitle): array
+{
+    $tokens = [];
+    foreach (preg_split('/\s+/', mb_strtolower($cleanTitle, 'UTF-8')) ?: [] as $t) {
+        $t = trim($t, " .,;:!-()'");
+        if ($t === '' || in_array($t, SEO_STOPWORDS, true)) {
+            continue;
+        }
+        $tokens[] = $t;
+    }
+    $out = [];
+    $seen = [];
+    $add = function (string $kw) use (&$out, &$seen): void {
+        $kw = trim($kw);
+        if ($kw === '') {
+            return;
+        }
+        $key = mb_strtolower($kw, 'UTF-8');
+        if (isset($seen[$key])) {
+            return;
+        }
+        $seen[$key] = true;
+        $out[] = $kw;
+    };
+
+    // 2-word phrases from the title (max 3).
+    $phrases = 0;
+    for ($i = 0; $i + 1 < count($tokens) && $phrases < 3; $i++) {
+        $add($tokens[$i] . ' ' . $tokens[$i + 1]);
+        $phrases++;
+    }
+    if (!empty($p['brand'])) {
+        $add((string) $p['brand']);
+    }
+    if (!empty($p['specs']['product_type'])) {
+        $add((string) $p['specs']['product_type']);
+    } elseif (!empty($p['product_type'])) {
+        $add((string) $p['product_type']);
+    }
+    $categoryName = $p['category_name']
+        ?? (!empty($p['category_slug']) ? humanizeSlug((string) $p['category_slug']) : '');
+    if ($categoryName !== '') {
+        $add(mb_strtolower($categoryName, 'UTF-8') . ' deals');
+    }
+    $partner = $p['partner_name'] ?? 'DHgate';
+    $add($partner . ' deals');
+    $add('Singapore deals');
+
+    // Pad to 5 when the title/brand gave too few.
+    foreach (['deals Malaysia', 'compare prices Asia', 'deals Philippines', 'online deals Asia'] as $pad) {
+        if (count($out) >= 5) {
+            break;
+        }
+        $add($pad);
+    }
+    return array_slice($out, 0, 8);
+}
+
+/**
+ * Build the per-deal SEO fields for one product row.
+ * Input: a product array as returned by mapFeedRow() / the DB
+ * (title = raw or cleaned feed title, price_usd, discount_pct,
+ * brand, partner_name, category_name/category_slug, specs).
+ * Returns: clean_title, h1, seo_title (50-60), seo_description
+ * (145-160), seo_keywords (5-8, comma-joined).
+ */
+function buildDealSeo(array $p): array
+{
+    $clean = cleanDealTitle((string) ($p['title'] ?? ''), 80);
+    $price = (float) ($p['price_usd'] ?? 0);
+    $discount = !empty($p['discount_pct']) ? (int) $p['discount_pct'] : null;
+    $partner = $p['partner_name'] ?? 'DHgate';
+
+    // --- seo_title: 50-60 chars, keyword first, price + discount,
+    // brand "| MrHub Compara" last, never over 60. ---
+    $pricePart = ' for ' . formatPriceUSD($price) . ($discount !== null ? ' -' . $discount . '%' : '');
+    $suffix = ' | MrHub Compara';
+    $available = 60 - mb_strlen($suffix) - mb_strlen($pricePart);
+    $titlePart = truncateWords($clean, max(10, $available));
+    // Never end the title part on a dangling preposition/article
+    // ("Smart LED Desk Lamp with for $24.99" reads badly).
+    $titleWords = preg_split('/\s+/', $titlePart) ?: [];
+    while (count($titleWords) > 2 && in_array(mb_strtolower(end($titleWords), 'UTF-8'), SEO_STOPWORDS, true)) {
+        array_pop($titleWords);
+    }
+    $titlePart = implode(' ', $titleWords);
+    $seoTitle = $titlePart . $pricePart . $suffix;
+    // Pad very short titles (word-boundary cut) back up to >= 50.
+    foreach ([' deal', ' offer'] as $pad) {
+        if (mb_strlen($seoTitle) >= 50 || mb_strlen($seoTitle) + mb_strlen($pad) > 60) {
+            break;
+        }
+        $seoTitle = $titlePart . $pad . $pricePart . $suffix;
+        $titlePart .= $pad;
+    }
+    if (mb_strlen($seoTitle) > 60) {
+        $seoTitle = optimizeTitle($titlePart . $pricePart, 60);
+    }
+
+    // --- seo_description: 145-160 chars, benefit + price + discount
+    // + partner + verified-daily line + CTA, word-boundary cut. ---
+    $desc = $clean . $pricePart . ' on ' . $partner
+        . '. Verified daily in USD for Singapore, Malaysia & the Philippines.';
+    foreach ([' Compare now!', ' Save today!', ' Shop now!'] as $pad) {
+        if (mb_strlen($desc) >= 145 || mb_strlen($desc) + mb_strlen($pad) > 160) {
+            break;
+        }
+        $desc .= $pad;
+    }
+    if (mb_strlen($desc) < 145 && !empty($p['description'])) {
+        $room = 160 - mb_strlen($desc) - 1;
+        if ($room > 10) {
+            $desc .= ' ' . truncateWords((string) $p['description'], $room);
+        }
+    }
+    if (mb_strlen($desc) > 160) {
+        $desc = truncateToRange($desc, 145, 160);
+    }
+
+    $keywords = extractDealKeywords($p, $clean);
+
+    return [
+        'clean_title' => $clean,
+        'h1' => $clean,
+        'seo_title' => $seoTitle,
+        'seo_description' => $desc,
+        'seo_keywords' => implode(', ', $keywords),
+    ];
+}
+
+/** Deal title: stored seo_title when present, else build it. */
 function titleDeal(array $p): string
 {
-    $short = truncateWords((string) $p['title'], 28);
-    $price = formatPriceUSD((float) $p['price_usd']);
-    $extra = !empty($p['discount_pct']) ? " -{$p['discount_pct']}%" : '';
-    return optimizeTitle("{$short} for {$price}{$extra}", 60);
+    if (!empty($p['seo_title'])) {
+        return truncateWords((string) $p['seo_title'], 60);
+    }
+    return buildDealSeo($p)['seo_title'];
 }
 
 function descDeal(array $p): string
 {
-    $price = formatPriceUSD((float) $p['price_usd']);
-    $disc = !empty($p['discount_pct']) ? " (-{$p['discount_pct']}%)" : '';
-    $rating = !empty($p['rating']) ? ', rated ' . number_format((float) $p['rating'], 1) . ' of 5' : '';
-    $txt = truncateWords((string) $p['title'], 45)
-        . " for {$price}{$disc} on " . ($p['partner_name'] ?? 'DHgate')
-        . $rating . '. Price checked daily in USD. Confirm the final price before you buy!';
-    return optimizeDesc($txt, 155);
+    if (!empty($p['seo_description'])) {
+        return optimizeDesc((string) $p['seo_description'], 155);
+    }
+    return buildDealSeo($p)['seo_description'];
+}
+
+/** Keyword-rich H1 for a category page (not just the category name). */
+function categoryH1(array $cat): string
+{
+    $map = [
+        'electronics' => 'Electronics Deals in Singapore & Malaysia',
+        'fashion-apparel' => 'Fashion Deals in Singapore & Malaysia',
+        'home-living' => 'Home & Living Deals in Singapore & Malaysia',
+        'beauty-health' => 'Beauty & Health Deals in Singapore',
+        'computers-networking' => 'Computer Deals in Singapore & Malaysia',
+        'toys-hobbies' => 'Toys & Hobbies Deals in Singapore',
+        'bags-jewelry' => 'Bags & Jewelry Deals in Singapore',
+        'automotive' => 'Car Accessories Deals in Singapore',
+    ];
+    return $map[$cat['slug']] ?? ($cat['name'] . ' Deals in Singapore & Malaysia');
+}
+
+/** Keyword-rich H1 for a partner page (not just "DHgate deals"). */
+function partnerH1(array $partner): string
+{
+    return $partner['name'] . ' Deals in Singapore & Malaysia';
+}
+
+/**
+ * ItemList JSON-LD for the deals shown on a page (home / category).
+ * Each item carries name + URL + USD price.
+ */
+function itemListLd(array $products, string $listName = 'Deals'): array
+{
+    $items = [];
+    foreach (array_values($products) as $i => $p) {
+        $name = $p['clean_title'] ?? $p['h1'] ?? $p['title'] ?? '';
+        $items[] = [
+            '@type' => 'ListItem',
+            'position' => $i + 1,
+            'name' => truncateWords((string) $name, 80),
+            'url' => SITE_URL . '/deal/' . $p['slug'],
+            'item' => [
+                '@type' => 'Product',
+                'name' => truncateWords((string) $name, 80),
+                'url' => SITE_URL . '/deal/' . $p['slug'],
+                'offers' => [
+                    '@type' => 'Offer',
+                    'priceCurrency' => 'USD',
+                    'price' => (float) ($p['price_usd'] ?? 0),
+                ],
+            ],
+        ];
+    }
+    return [
+        '@context' => 'https://schema.org',
+        '@type' => 'ItemList',
+        'name' => $listName,
+        'itemListElement' => $items,
+    ];
 }
 
 /** Category titles — real search terms, not just the internal name. */
@@ -73,7 +324,7 @@ function titleCategory(array $cat, int $page = 1): string
     return optimizeTitle($base, 60);
 }
 
-function seoMeta(string $title, string $description, string $canonical, string $ogImage = '', string $robots = 'index, follow', string $keywords = ''): void
+function seoMeta(string $title, string $description, string $canonical, string $ogImage = '', string $robots = 'index, follow', string $keywords = '', string $ogType = 'website'): void
 {
     $title = esc(truncateWords($title, 60));
     $desc = esc(optimizeDesc($description, 155));
@@ -89,7 +340,8 @@ function seoMeta(string $title, string $description, string $canonical, string $
         echo "<link rel=\"alternate\" hreflang=\"" . strtolower($loc) . "\" href=\"" . esc($href) . "\">\n";
     }
     echo "<link rel=\"alternate\" hreflang=\"x-default\" href=\"" . esc($canon) . "\">\n";
-    echo "<meta property=\"og:type\" content=\"website\">\n";
+    $ogType = in_array($ogType, ['website', 'product'], true) ? $ogType : 'website';
+    echo "<meta property=\"og:type\" content=\"{$ogType}\">\n";
     echo "<meta property=\"og:locale\" content=\"en_SG\">\n";
     echo "<meta property=\"og:locale:alternate\" content=\"en_MY\">\n";
     echo "<meta property=\"og:locale:alternate\" content=\"en_PH\">\n";
@@ -122,13 +374,17 @@ function breadcrumbLd(array $items): array
 
 function productLd(array $p): array
 {
+    // No aggregateRating: the feed has no review count, and sales
+    // is NOT reviewCount — emitting one would be misleading
+    // structured data (2026-12-04 SEO/GEO audit).
+    $name = $p['h1'] ?? $p['clean_title'] ?? $p['title'];
     $data = [
         '@context' => 'https://schema.org',
         '@type' => 'Product',
-        'name' => truncateWords((string) $p['title'], 120),
+        'name' => truncateWords((string) $name, 120),
         'sku' => (string) $p['awin_product_id'],
         'image' => $p['image_url'] ?: SITE_URL . '/assets/img/logo.png',
-        'description' => optimizeDesc((string) ($p['description'] ?: $p['title']), 155),
+        'description' => optimizeDesc((string) ($p['description'] ?: $name), 155),
         'url' => SITE_URL . '/deal/' . $p['slug'],
         'brand' => ['@type' => 'Brand', 'name' => $p['brand'] ?? ($p['partner_name'] ?? 'DHgate')],
         'offers' => [
@@ -141,14 +397,6 @@ function productLd(array $p): array
             'seller' => ['@type' => 'Organization', 'name' => $p['partner_name'] ?? 'DHgate'],
         ],
     ];
-    if (!empty($p['rating']) && (float) $p['rating'] > 0) {
-        $data['aggregateRating'] = [
-            '@type' => 'AggregateRating',
-            'ratingValue' => (float) $p['rating'],
-            'bestRating' => 5,
-            'reviewCount' => max(1, (int) ($p['sales'] ?? 1)),
-        ];
-    }
     return $data;
 }
 

@@ -2,13 +2,15 @@
 // templates/header.php — expects $title, $desc, $canonical, $categorias, $partners
 $robotsMeta = $robotsMeta ?? 'index, follow';
 $ogImage = $ogImage ?? '';
+$ogType = $ogType ?? 'website';
+$keywords = ($keywords ?? '') !== '' ? $keywords : 'deals Singapore, DHgate deals, compare prices Asia';
 $currentPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 ?><!DOCTYPE html>
 <html lang="en-SG">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<?php seoMeta($title ?? 'Best Deals in Singapore, Malaysia & Philippines | MrHub Compara', $desc ?? 'Compare the best deals in Singapore, Malaysia & the Philippines from DHgate via Awin. Verified USD prices, updated daily.', $canonical ?? SITE_URL, $ogImage, $robotsMeta, $keywords ?? ''); ?>
+<?php seoMeta($title ?? 'Deals in Singapore, Malaysia & Philippines | MrHub Compara', $desc ?? 'Compare the best deals in Singapore, Malaysia & the Philippines from DHgate via Awin. Verified USD prices, updated daily.', $canonical ?? SITE_URL, $ogImage, $robotsMeta, $keywords, $ogType); ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">

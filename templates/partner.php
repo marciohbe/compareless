@@ -5,10 +5,11 @@ jsonLd(breadcrumbLd([
     ['name' => $partner['name'], 'url' => $canonical],
 ]));
 jsonLd(['@context' => 'https://schema.org', '@type' => 'CollectionPage', 'name' => $partner['name'] . ' deals', 'url' => $canonical, 'description' => $desc]);
+$ptH1 = $partnerH1 ?? partnerH1($partner);
 ?>
 <nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / <?= esc($partner['name']) ?></nav>
 <div class="section-head">
-  <h1><?= esc($partner['name']) ?> deals</h1>
+  <h1><?= esc($ptH1) ?></h1>
 </div>
 <p class="lead">Deals from <?= esc($partner['name']) ?>, curated via Awin for Singapore, Malaysia &amp; the Philippines. Prices in USD, checked daily.<?php if (!empty($partner['commission_note'])): ?> <?= esc($partner['commission_note']) ?>.<?php endif; ?></p>
 

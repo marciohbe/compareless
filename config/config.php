@@ -124,7 +124,11 @@ define('CURL_CONNECT_TIMEOUT', 10); // seconds — connection timeout
 // ============================================================
 // SEO / Sitemap
 // ============================================================
-define('SITEMAP_MAX_URLS', 10000);
+// Sitemap is sharded: 5,000 URLs per file (see includes/sitemap.php).
+// sitemap.xml is an INDEX pointing at sitemap-pages.xml,
+// sitemap-categories.xml, sitemap-partners.xml and
+// sitemap-deals-1.xml, sitemap-deals-2.xml, ...
+define('SITEMAP_URLS_PER_FILE', 5000);
 define('PRODUCTS_PER_PAGE', 24);
 
 // ============================================================

@@ -50,10 +50,12 @@ switch ($route) {
         $biggest = listProducts($pdo, [], 8, 0, 'discount');
         $newest = listProducts($pdo, [], 8, 0, 'newest');
         $counts = getCategoryCounts($pdo);
-        $title = 'Best Deals in Singapore, Malaysia & Philippines | MrHub Compara';
+        // 58 chars: "Deals in Singapore, Malaysia & Philippines | MrHub Compara"
+        $title = 'Deals in Singapore, Malaysia & Philippines | MrHub Compara';
         $desc = 'Compare the best deals in Singapore, Malaysia & the Philippines: electronics, fashion, home & more from DHgate via Awin. Verified USD prices, real discounts, updated daily.';
         $keywords = 'deals Singapore, deals Malaysia, DHgate deals, compare prices Asia, USD deals';
         $canonical = SITE_URL . '/';
+        $itemList = itemListLd(!empty($deals) ? $deals : $biggest, 'Deals');
         include __DIR__ . '/templates/home.php';
         break;
 
@@ -70,6 +72,8 @@ switch ($route) {
         $keywords = implode(', ', json_decode((string) $cat['keywords_api'], true) ?: []);
         $canonical = SITE_URL . '/category/' . $cat['slug'] . ($page > 1 ? "/page/{$page}" : '');
         $faq = faqForCategory($cat['slug']);
+        $categoryH1 = categoryH1($cat);
+        $itemList = itemListLd($products, $cat['name'] . ' Deals');
         include __DIR__ . '/templates/category.php';
         break;
 
@@ -87,10 +91,13 @@ switch ($route) {
         }
         $history = getPriceHistory($pdo, (int) $p['id'], 30);
         $related = getRelatedProducts($pdo, (int) $p['category_id'], (int) $p['id'], 4);
-        $title = titleDeal($p);
-        $desc = descDeal($p);
-        $keywords = $p['category_name'] . ', ' . ($p['partner_name'] ?? 'DHgate') . ' deal, ' . truncateWords((string) $p['title'], 40);
+        // Stored per-deal SEO (computed at import); fall back to the
+        // builders when an old row has no seo_* fields yet.
+        $title = !empty($p['seo_title']) ? $p['seo_title'] : titleDeal($p);
+        $desc = !empty($p['seo_description']) ? $p['seo_description'] : descDeal($p);
+        $keywords = !empty($p['seo_keywords']) ? $p['seo_keywords'] : ($p['category_name'] . ', ' . ($p['partner_name'] ?? 'DHgate') . ' deals, Singapore deals, Malaysia deals');
         $ogImage = $p['image_url'] ?? '';
+        $ogType = 'product';
         $canonical = SITE_URL . '/deal/' . $p['slug'];
         include __DIR__ . '/templates/deal.php';
         break;
@@ -104,9 +111,10 @@ switch ($route) {
         $page = min($page, $totalPages);
         $products = listProducts($pdo, $filters, PRODUCTS_PER_PAGE, ($page - 1) * PRODUCTS_PER_PAGE, $order);
         $title = optimizeTitle($partner['name'] . ' Deals in Singapore & Malaysia');
-        $desc = $partner['name'] . ' deals in Singapore, Malaysia & the Philippines with verified USD prices and real discounts. ' . ($partner['commission_note'] ?? '') . ' Compare now!';
+        $desc = $partner['name'] . ' deals in Singapore, Malaysia & the Philippines with verified USD prices and real discounts. ' . ($partner['commission_note'] ?? '') . ' Prices in USD, checked daily, with real discounts only. Compare now!';
         $keywords = $partner['name'] . ' deals, ' . $partner['name'] . ' Singapore, compare prices Asia';
         $canonical = SITE_URL . '/partner/' . $partner['slug'] . ($page > 1 ? "/page/{$page}" : '');
+        $partnerH1 = partnerH1($partner);
         include __DIR__ . '/templates/partner.php';
         break;
 
@@ -119,7 +127,7 @@ switch ($route) {
         $products = $q !== '' ? listProducts($pdo, $filters, PRODUCTS_PER_PAGE, ($page - 1) * PRODUCTS_PER_PAGE, $order) : [];
         $title = $q !== '' ? optimizeTitle('Search results for ' . $q) : 'Search Deals | MrHub Compara';
         $desc = 'Search results for ' . $q . ' — compare deals in Singapore, Malaysia & the Philippines with verified USD prices.';
-        $keywords = '';
+        $keywords = $q !== '' ? $q . ' deals, ' . $q . ' Singapore, compare prices Asia' : 'search deals Singapore, DHgate deals, compare prices Asia';
         $canonical = SITE_URL . '/search?q=' . urlencode($q);
         $robotsMeta = 'noindex, follow';
         include __DIR__ . '/templates/search.php';
@@ -135,7 +143,7 @@ switch ($route) {
 
     case 'how-it-works':
         $title = 'How MrHub Compara Works: Verified Deals in USD';
-        $desc = 'How MrHub Compara checks prices via the Awin feed, filters deals by quality, and tracks price history every day. Free for you, always in USD.';
+        $desc = 'How MrHub Compara checks prices via the Awin feed, filters deals by quality, and tracks price history every day. Free for you, always in USD. Compare deals across Asia with confidence.';
         $keywords = 'how MrHub Compara works, verified deals, Awin affiliate';
         $canonical = SITE_URL . '/how-it-works';
         include __DIR__ . '/templates/how-it-works.php';
@@ -143,7 +151,7 @@ switch ($route) {
 
     case 'privacy-policy':
         $title = 'Privacy Policy of MrHub Compara | Deals in Asia';
-        $desc = 'Privacy Policy of MrHub Compara: how we collect and use data, cookies and Awin affiliate links. Read how we protect your privacy.';
+        $desc = 'Privacy Policy of MrHub Compara: how we collect and use data, cookies and Awin affiliate links. Your data stays yours — read the full policy to see exactly what we store and why we protect your privacy.';
         $keywords = 'privacy policy MrHub Compara';
         $canonical = SITE_URL . '/privacy-policy';
         include __DIR__ . '/templates/privacy-policy.php';
@@ -153,6 +161,7 @@ switch ($route) {
         http_response_code(410);
         $title = 'Deal No Longer Available | MrHub Compara';
         $desc = 'This deal is no longer available on the partner store.';
+        $keywords = 'deals Singapore, DHgate deals, compare prices Asia';
         $canonical = SITE_URL . '/';
         include __DIR__ . '/templates/410.php';
         break;
@@ -161,6 +170,7 @@ switch ($route) {
         http_response_code(404);
         $title = 'Page Not Found | MrHub Compara';
         $desc = 'The page you looked for does not exist. See today’s top deals on the MrHub Compara home page.';
+        $keywords = 'deals Singapore, DHgate deals, compare prices Asia';
         $canonical = SITE_URL . '/';
         include __DIR__ . '/templates/404.php';
         break;

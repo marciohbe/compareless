@@ -3,23 +3,24 @@
 jsonLd(breadcrumbLd([
     ['name' => 'Home', 'url' => SITE_URL . '/'],
     ['name' => $p['category_name'], 'url' => SITE_URL . '/category/' . $p['category_slug']],
-    ['name' => $p['title'], 'url' => $canonical],
+    ['name' => $p['h1'] ?? $p['clean_title'] ?? $p['title'], 'url' => $canonical],
 ]));
 jsonLd(productLd($p));
+$dealH1 = $p['h1'] ?? $p['clean_title'] ?? $p['title'];
 $lowest = $history ? min(array_column($history, 'price')) : (float) $p['price_usd'];
 $highest = $history ? max(array_column($history, 'price')) : (float) $p['price_usd'];
 ?>
-<nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / <a href="/category/<?= esc($p['category_slug']) ?>"><?= esc($p['category_name']) ?></a> / <?= esc($p['title']) ?></nav>
+<nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / <a href="/category/<?= esc($p['category_slug']) ?>"><?= esc($p['category_name']) ?></a> / <?= esc($dealH1) ?></nav>
 
 <article class="deal">
   <div class="deal-img">
     <?php if (!empty($p['image_url'])): ?>
-      <img src="<?= esc($p['image_url']) ?>" alt="<?= esc($p['title']) ?>" width="500" height="500" fetchpriority="high">
+      <img src="<?= esc($p['image_url']) ?>" alt="<?= esc($dealH1) ?>" width="500" height="500" fetchpriority="high">
     <?php endif; ?>
   </div>
   <div class="deal-info">
     <p class="card-partner"><?= esc($p['partner_name']) ?> · <?= esc($p['category_name']) ?><?php if (!empty($p['brand'])): ?> · <?= esc($p['brand']) ?><?php endif; ?></p>
-    <h1><?= esc($p['title']) ?></h1>
+    <h1><?= esc($dealH1) ?></h1>
     <?php if (!empty($p['rating'])): ?>
       <p class="meta"><span class="star">★ <?= number_format((float) $p['rating'], 1) ?> / 5</span><?php if (!empty($p['sales'])): ?> · <?= number_format((int) $p['sales']) ?> sold<?php endif; ?></p>
     <?php endif; ?>

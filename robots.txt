@@ -11,8 +11,11 @@ Disallow: /config/
 Disallow: /tools/
 Disallow: /search
 Disallow: /*?q=
-Disallow: /*?price=
-Disallow: /*?rating=
+Disallow: /*?price_max=
+Disallow: /*?price_min=
+Disallow: /*?rating_min=
+Disallow: /*?partner_id=
+Disallow: /*?category_id=
 Disallow: /*?ordem=
 Disallow: /*?pagina=
 

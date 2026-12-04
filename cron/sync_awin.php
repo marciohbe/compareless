@@ -47,6 +47,7 @@ $errors = [];
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/awin_api.php';
+require_once __DIR__ . '/../includes/sitemap.php';
 
 function cronLog(string $msg): void
 {
@@ -219,7 +220,28 @@ function ensurePartner(PDO $pdo, array $partner, bool $dryRun): int
 
 function upsertProduct(PDO $pdo, array $p, int $partnerDbId): string
 {
-    $st = $pdo->prepare("SELECT id, price_usd, slug FROM products WHERE awin_product_id = ? AND partner_id = ? LIMIT 1");
+    // SEO fields: mapFeedRow() already computed them from the fresh
+    // feed row; fall back to buildDealSeo() when they are missing
+    // (e.g. a caller that did not go through mapFeedRow).
+    $seo = [
+        'clean_title' => $p['clean_title'] ?? null,
+        'h1' => $p['h1'] ?? null,
+        'seo_title' => $p['seo_title'] ?? null,
+        'seo_description' => $p['seo_description'] ?? null,
+        'seo_keywords' => $p['seo_keywords'] ?? null,
+    ];
+    if ($seo['seo_title'] === null) {
+        $built = buildDealSeo($p);
+        $seo = [
+            'clean_title' => $built['clean_title'],
+            'h1' => $built['h1'],
+            'seo_title' => $built['seo_title'],
+            'seo_description' => $built['seo_description'],
+            'seo_keywords' => $built['seo_keywords'],
+        ];
+    }
+
+    $st = $pdo->prepare("SELECT id, price_usd, title, discount_pct, seo_title FROM products WHERE awin_product_id = ? AND partner_id = ? LIMIT 1");
     $st->execute([$p['awin_product_id'], $partnerDbId]);
     $ex = $st->fetch();
 
@@ -227,12 +249,14 @@ function upsertProduct(PDO $pdo, array $p, int $partnerDbId): string
         $slug = slugUnique($pdo, $p['slug']);
         $pdo->prepare("
             INSERT INTO products
-            (awin_product_id, partner_id, category_id, title, slug, price_usd, original_price_usd,
+            (awin_product_id, partner_id, category_id, title, slug, clean_title, h1, seo_title, seo_description, seo_keywords,
+             price_usd, original_price_usd,
              discount_pct, brand, image_url, affiliate_link, product_url, availability,
              rating, sales, description, specs, active, last_checked)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,NOW())
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,NOW())
         ")->execute([
             $p['awin_product_id'], $partnerDbId, $p['category_id'], $p['title'], $slug,
+            $seo['clean_title'], $seo['h1'], $seo['seo_title'], $seo['seo_description'], $seo['seo_keywords'],
             $p['price_usd'], $p['original_price_usd'], $p['discount_pct'], $p['brand'],
             $p['image_url'], $p['affiliate_link'], $p['product_url'], $p['availability'],
             $p['rating'], $p['sales'], $p['description'],
@@ -250,19 +274,30 @@ function upsertProduct(PDO $pdo, array $p, int $partnerDbId): string
         $pdo->prepare("INSERT INTO price_history (product_id, price) VALUES (?,?)")
             ->execute([$pid, $p['price_usd']]);
     }
+    // Recompute the stored SEO fields when the title, price or
+    // discount changed — or when they were never filled in (the
+    // backfill case after the 2026-12-04 migration). Otherwise
+    // keep the stored values untouched.
+    $seoChanged = empty($ex['seo_title'])
+        || $ex['title'] !== $p['title']
+        || abs((float) $ex['price_usd'] - $p['price_usd']) > 0.009
+        || (int) ($ex['discount_pct'] ?? 0) !== (int) ($p['discount_pct'] ?? 0);
     $pdo->prepare("
         UPDATE products SET
           category_id = ?, title = ?, price_usd = ?, original_price_usd = ?,
           discount_pct = ?, brand = ?, image_url = ?, affiliate_link = ?,
           product_url = ?, availability = ?, rating = ?, sales = ?,
           description = ?, specs = ?, active = 1, last_checked = NOW()
+          " . ($seoChanged ? ", clean_title = ?, h1 = ?, seo_title = ?, seo_description = ?, seo_keywords = ?" : "") . "
         WHERE id = ?
-    ")->execute([
+    ")->execute(array_merge([
         $p['category_id'], $p['title'], $p['price_usd'], $p['original_price_usd'],
         $p['discount_pct'], $p['brand'], $p['image_url'], $p['affiliate_link'],
         $p['product_url'], $p['availability'], $p['rating'], $p['sales'],
-        $p['description'], json_encode($p['specs'], JSON_UNESCAPED_UNICODE), $pid,
-    ]);
+        $p['description'], json_encode($p['specs'], JSON_UNESCAPED_UNICODE),
+    ], $seoChanged ? [
+        $seo['clean_title'], $seo['h1'], $seo['seo_title'], $seo['seo_description'], $seo['seo_keywords'],
+    ] : [], [$pid]));
     return 'updated';
 }
 
@@ -277,27 +312,15 @@ function deactivateStale(PDO $pdo, int $partnerDbId): int
     return $st->rowCount();
 }
 
+/**
+ * Regenerate the physical sitemap files (sitemap.xml index +
+ * sitemap-pages/categories/partners/deals-N.xml, 5,000 URLs per
+ * deals file). Shared logic lives in includes/sitemap.php —
+ * this is only a thin wrapper so existing callers keep working.
+ */
 function generateSitemap(PDO $pdo): void
 {
-    $base = rtrim(SITE_URL, '/');
-    $xml = '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
-    $xml .= '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
-    $xml .= "  <url><loc>{$base}/</loc><changefreq>daily</changefreq><priority>1.0</priority></url>\n";
-    $xml .= "  <url><loc>{$base}/about</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n";
-    $xml .= "  <url><loc>{$base}/how-it-works</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n";
-    $xml .= "  <url><loc>{$base}/privacy-policy</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>\n";
-    foreach ($pdo->query("SELECT slug FROM categories WHERE active = 1") as $c) {
-        $xml .= "  <url><loc>{$base}/category/" . esc($c['slug']) . "</loc><changefreq>daily</changefreq><priority>0.8</priority></url>\n";
-    }
-    foreach ($pdo->query("SELECT slug FROM partners WHERE active = 1") as $pt) {
-        $xml .= "  <url><loc>{$base}/partner/" . esc($pt['slug']) . "</loc><changefreq>daily</changefreq><priority>0.7</priority></url>\n";
-    }
-    foreach ($pdo->query("SELECT slug, updated_at FROM products WHERE active = 1 ORDER BY updated_at DESC LIMIT " . (int) SITEMAP_MAX_URLS) as $p) {
-        $lastmod = date('Y-m-d', strtotime((string) $p['updated_at']));
-        $xml .= "  <url><loc>{$base}/deal/" . esc($p['slug']) . "</loc><lastmod>{$lastmod}</lastmod><changefreq>daily</changefreq><priority>0.7</priority></url>\n";
-    }
-    $xml .= '</urlset>';
-    file_put_contents(__DIR__ . '/../sitemap.xml', $xml);
+    writeSitemapFiles($pdo, __DIR__ . '/../');
 }
 
 function logRun(?PDO $pdo, ?int $advertiserId, int $new, int $updated, int $deactivated, int $skipped, array $errors, float $start, string $status): void

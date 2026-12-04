@@ -15,16 +15,21 @@ mrhubcompara/
 ├── config/config.php        # ALL settings + AWIN_PARTNERS allowlist (placeholders only)
 ├── database.sql             # MySQL 8 / MariaDB — partners, categories, products,
 │                            #   price_history, cron_logs + seeds (DHgate 90689 only)
+├── sql/seo-geo-2026-12-04.sql  # migration: per-deal SEO columns (run once, phpMyAdmin)
 ├── includes/
 │   ├── helpers.php          # slugify, formatPriceUSD, blacklist, mapFeedCategory
 │   ├── db.php               # queries: categories, partners, products, history
 │   ├── seo.php              # titles 50-60, descriptions 145-160, hreflang,
-│   │                        #   JSON-LD Product/WebSite/Organization/FAQ
+│   │                        #   JSON-LD Product/WebSite/Organization/FAQ/ItemList,
+│   │                        #   buildDealSeo() — per-deal seo_title/description/keywords/h1
+│   ├── sitemap.php          # shared sitemap logic: index + 5,000-URL shards
 │   └── awin_api.php         # feed URL, cread.php deep link, JSONL streaming parser
 ├── cron/sync_awin.php       # daily sync — allowlist only, 12s between partners,
 │                            #   max 500/partner/run, --dry-run, --partner=, --file=
+│                            #   stores seo_* fields, regenerates the sharded sitemap
 ├── tools/
 │   ├── test_awin.php        # parser test — NO credentials, NO database needed
+│   ├── test_seo.php         # SEO/GEO test — NO credentials, NO database needed
 │   └── sample_feed.jsonl    # DEMO feed: 5 DHgate-style products (en_SG)
 ├── index.php                # router: /, /category/{slug}, /deal/{slug},
 │                            #   /partner/{slug}, /search, /about, /how-it-works,
@@ -147,12 +152,47 @@ inactive after 15 days without a check.
 ## SEO / GEO
 
 - Titles 50–60 chars, keyword first, brand last; descriptions 145–160.
+- Per-deal SEO stored in the DB (`clean_title`, `h1`, `seo_title`,
+  `seo_description`, `seo_keywords`) — computed at import by
+  `buildDealSeo()` in `includes/seo.php`, recomputed when the title,
+  price or discount changes. H1 is the cleaned title, never the raw
+  feed title; `og:type` is `product` on deal pages. No `aggregateRating`
+  in Product JSON-LD (the feed has no review count).
 - Canonical per page (pagination has its own); search is noindex, follow.
 - hreflang en-SG / en-MY / en-PH / en-GB + x-default.
 - JSON-LD: Product (USD, priceValidUntil +7 days), WebSite + SearchAction,
-  Organization, BreadcrumbList, FAQPage per category, CollectionPage.
-- `sitemap.xml` (dynamic via `sitemap.php`, physical file written by cron),
-  `robots.txt` (AI crawlers allowed), `llms.txt`.
+  Organization, BreadcrumbList, FAQPage per category, CollectionPage,
+  ItemList on home and category pages.
+- `sitemap.xml` is a **sitemap index** (`sitemap-pages.xml`,
+  `sitemap-categories.xml`, `sitemap-partners.xml`,
+  `sitemap-deals-1.xml`, `-2.xml`, … — max **5,000 URLs per file**,
+  chunked by product id). Served dynamically by `sitemap.php` and
+  written as physical files by the cron; shared logic in
+  `includes/sitemap.php`. `robots.txt` blocks the real filter params
+  (`price_max`, `price_min`, `rating_min`, `partner_id`, `category_id`,
+  `ordem`, `pagina`, `q`) and `/search`, `/cron/`, `/tools/`, `/admin/`,
+  `/config/`, `/includes/`; AI crawlers allowed. `llms.txt` included.
+- Full audit: `docs/SEO-GEO-AUDIT-2026-12-04.md`.
+
+### Applying the 2026-12-04 SEO/GEO migration (existing installs only)
+
+If the database was created **before** 2026-12-04, apply the migration
+before the next sync:
+
+1. phpMyAdmin > select the database > **Import** >
+   choose `sql/seo-geo-2026-12-04.sql` > Go. It adds `clean_title`,
+   `h1`, `seo_title`, `seo_description` and `seo_keywords` to `products`.
+   Run it once — a second import fails with "Duplicate column name",
+   which just means the columns already exist.
+2. Re-run the cron so existing products get their `seo_*` fields
+   backfilled:
+   ```bash
+   php cron/sync_awin.php --token=YOUR_TOKEN --partner=90689
+   ```
+   The sync recomputes the SEO fields when the title, price or discount
+   changed, or when `seo_title` is still empty.
+3. Verify with `php tools/test_seo.php` (58 checks, 0 failures) and open
+   `https://mrhubcompara.com/sitemap.xml` — it must be an index.
 
 ## Troubleshooting
 
