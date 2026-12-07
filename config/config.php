@@ -78,6 +78,11 @@ define('AWIN_FEED_BASE_URL', 'https://api.awin.com/publishers');
 // ============================================================
 // Seed partner: DHgate (90689), Awin commission 2%-51%,
 // 30-day cookie, 30M+ products.
+// NOTE 2026-12-07: Awin REJECTED this programme for our publisher
+// account, so DHgate now syncs via the direct API
+// (cron/sync_dhgate.php). This entry stays for reference/future
+// re-application; set 'active' => false to stop sync_awin.php
+// from trying (and failing) to download its feed.
 // To add a partner: join its Awin programme, then add ONE entry
 // here (and one row in the `partners` table — the sync script
 // inserts it automatically from this list). No code change.
@@ -93,7 +98,71 @@ const AWIN_PARTNERS = [
 ];
 
 // ============================================================
-// Cron token — protect cron/sync_awin.php
+// DHgate DIRECT affiliate programme (in-house, 3%-60%)
+// ============================================================
+// Chosen 2026-12-07 after Awin rejected the DHgate programme
+// (AID 90689). The Awin config above stays intact for future
+// Awin partners; DHgate products now come from
+// cron/sync_dhgate.php via the DHgate Open Platform API.
+// Full guide: docs/DHGATE-DIRECT-API.md
+//
+// WHERE TO GET THESE (never commit real values to Git):
+// - DHGATE_APP_KEY / DHGATE_APP_SECRET: create an app in the
+//   DHgate developer console (open.dhgate.com/console) and make
+//   sure the Dropshipping/buyer APIs are granted to it.
+// - DHGATE_REFRESH_TOKEN: from the OAuth authorization flow
+//   (secure.dhgate.com/dop/oauth2/authorize?response_type=code
+//   &client_id=APP_KEY&scope=basic, then exchange the code at
+//   /dop/oauth2/access_token). Valid ~30 days and ROTATES on
+//   every refresh — the sync caches the rotated token in
+//   DHGATE_TOKEN_CACHE_FILE, so that file must stay writable
+//   and NOT web-accessible.
+// - DHGATE_ACCESS_TOKEN: optional short-lived (~1 day) token;
+//   leave '' to always go through the refresh flow.
+// - DHGATE_AFFILIATE_ID: your affiliate ID from the DHgate
+//   affiliate dashboard (used to build tracking links).
+define('DHGATE_APP_KEY', 'YOUR_DHGATE_APP_KEY_HERE');
+define('DHGATE_APP_SECRET', 'YOUR_DHGATE_APP_SECRET_HERE');
+define('DHGATE_REFRESH_TOKEN', 'YOUR_DHGATE_REFRESH_TOKEN_HERE');
+define('DHGATE_ACCESS_TOKEN', '');
+define('DHGATE_AFFILIATE_ID', 'YOUR_DHGATE_AFFILIATE_ID_HERE');
+
+// Endpoints (public DHgate Open Platform docs).
+define('DHGATE_API_BASE_URL', 'https://api.dhgate.com');
+define('DHGATE_TOKEN_URL', 'https://secure.dhgate.com/dop/oauth2/access_token');
+define('DHGATE_AUTHORIZE_URL', 'https://secure.dhgate.com/dop/oauth2/authorize');
+define('DHGATE_ITEM_LIST_METHOD', 'dh.dropshipping.item.list');
+define('DHGATE_ITEM_LIST_VERSION', '1.0');
+
+// What to import: keyword search and/or display category
+// (dispCategoryId from dh.dropshipping.dispcategory.list).
+// Leave both '' only if the granted API lists without filters.
+define('DHGATE_SEARCH_KEYWORDS', '');   // e.g. 'wireless earbuds'
+define('DHGATE_DISP_CATEGORY_ID', '');  // e.g. '105005002'
+define('DHGATE_MAX_PRODUCTS_PER_RUN', 500);
+define('DHGATE_PAGE_SIZE', 60);         // API maximum is 60
+
+// --- TO CONFIRM IN THE DHGATE PANEL (not in the public docs) ---
+// Affiliate tracking-link format. Generate one link in the
+// dashboard ([Products] > [Get Link] or [Link Customizer]) and
+// compare: if it is a template around the product URL, put it in
+// DHGATE_LINK_TEMPLATE using {url}, {affiliate_id}, {item_code}
+// (e.g. 'https://www.dhgate.com/...?f={affiliate_id}&u={url}').
+// If it is just the product URL plus one parameter, set that
+// parameter name in DHGATE_TRACKING_PARAM instead. Until one of
+// these matches the dashboard, links may not attribute sales.
+define('DHGATE_LINK_TEMPLATE', '');
+define('DHGATE_TRACKING_PARAM', 'affiliate_id');
+// Router parameter carrying the App Key (confirm in console docs).
+define('DHGATE_APP_KEY_PARAM', 'app_key');
+// Prefix for relative imgUrl paths returned by the API.
+define('DHGATE_IMAGE_BASE_URL', 'https://www.dhgate.com');
+// OAuth token cache (rotated refresh token lives here).
+// Keep the folder writable by PHP and blocked from the web.
+define('DHGATE_TOKEN_CACHE_FILE', __DIR__ . '/../logs/dhgate_token.json');
+
+// ============================================================
+// Cron token — protect cron/sync_awin.php + cron/sync_dhgate.php
 // ============================================================
 // Generate a long random string, e.g.: openssl rand -hex 32
 // cPanel cron: php /home/USER/public_html/cron/sync_awin.php --token=YOUR_TOKEN

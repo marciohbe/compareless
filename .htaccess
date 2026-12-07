@@ -17,8 +17,9 @@ ServerSignature Off
 # /cron/ is NOT fully blocked: cron/sync_awin.php enforces its own
 # ?token=CRON_TOKEN check (403 without it) and is meant to run via
 # CLI. tools/test_awin.php also enforces the token for web access.
+# /logs/ holds the DHgate OAuth token cache — never web-accessible.
 RewriteEngine On
-RewriteRule ^(config|includes)/ - [F,L]
+RewriteRule ^(config|includes|logs)/ - [F,L]
 
 # --- Force HTTPS and non-www ---
 RewriteCond %{HTTPS} off

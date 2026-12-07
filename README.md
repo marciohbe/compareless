@@ -3,7 +3,10 @@
 Deal comparison portal for Asia (Singapore, Malaysia, Philippines).
 English UI, USD prices, timezone Asia/Singapore.
 Stack: PHP 8.1+ / MySQL, PDO, vanilla CSS/JS — **no frameworks, no Tailwind**.
-Affiliate source: **Awin Publisher Product Feed (JSONL)** — allowlist only.
+Affiliate source: **DHgate direct programme (Open Platform API)**
+since 2026-12-07 (Awin rejected DHgate AID 90689; the Awin feed
+integration remains for future partners) — allowlist only.
+DHgate guide: `docs/DHGATE-DIRECT-API.md`.
 
 > **No real credentials anywhere in this project.** Every secret is a
 > placeholder in `config/config.php`. Never commit real credentials.
@@ -23,14 +26,21 @@ mrhubcompara/
 │   │                        #   JSON-LD Product/WebSite/Organization/FAQ/ItemList,
 │   │                        #   buildDealSeo() — per-deal seo_title/description/keywords/h1
 │   ├── sitemap.php          # shared sitemap logic: index + 5,000-URL shards
-│   └── awin_api.php         # feed URL, cread.php deep link, JSONL streaming parser
+│   ├── awin_api.php         # feed URL, cread.php deep link, JSONL streaming parser
+│   └── dhgate_api.php       # DHgate direct API: OAuth refresh, router calls,
+│                            #   item mapping, affiliate-link builder
 ├── cron/sync_awin.php       # daily sync — allowlist only, 12s between partners,
 │                            #   max 500/partner/run, --dry-run, --partner=, --file=
 │                            #   stores seo_* fields, regenerates the sharded sitemap
+├── cron/sync_dhgate.php     # DHgate direct sync — same table/rules as Awin sync,
+│                            #   --dry-run (?dry=1 on web), --limit=, --keywords=,
+│                            #   --category=, --file= for offline testing
 ├── tools/
 │   ├── test_awin.php        # parser test — NO credentials, NO database needed
+│   ├── test_dhgate_map.php  # DHgate mapping test — NO credentials, NO database
 │   ├── test_seo.php         # SEO/GEO test — NO credentials, NO database needed
-│   └── sample_feed.jsonl    # DEMO feed: 5 DHgate-style products (en_SG)
+│   ├── sample_feed.jsonl    # DEMO feed: 5 DHgate-style products (en_SG)
+│   └── sample_dhgate.json   # DEMO item.list payload: 5 products (3 ok, 2 rejected)
 ├── index.php                # router: /, /category/{slug}, /deal/{slug},
 │                            #   /partner/{slug}, /search, /about, /how-it-works,
 │                            #   /privacy-policy
@@ -102,6 +112,28 @@ Or with the full PHP path:
 ```
 /usr/bin/php /home/YOUR_USER/public_html/cron/sync_awin.php --token=YOUR_TOKEN
 ```
+
+## DHgate direct programme (since 2026-12-07)
+
+Awin rejected the DHgate programme (AID 90689) for our publisher
+account, so DHgate syncs through its **direct in-house programme**
+(3%–60% commission) via the DHgate Open Platform API:
+`cron/sync_dhgate.php` + `includes/dhgate_api.php`, same
+`products` table and quality rules as the Awin sync.
+
+Quick start: fill the `DHGATE_*` placeholders in
+`config/config.php` (App Key/Secret from the developer console,
+OAuth refresh token, affiliate ID), confirm the tracking-link
+format against one dashboard-generated link, then:
+
+```bash
+php tools/test_dhgate_map.php                                  # offline mapping test
+php cron/sync_dhgate.php --token=YOUR_TOKEN --dry-run --limit=10
+php cron/sync_dhgate.php --token=YOUR_TOKEN --limit=500
+```
+
+Full guide, auth flow and the list of points still to confirm in
+the DHgate panel: **`docs/DHGATE-DIRECT-API.md`**.
 
 ## How to add a new Awin partner (no code change)
 
