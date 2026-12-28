@@ -59,10 +59,8 @@ function writeSitemapFiles(PDO $pdo, string $dir): array
         foreach ($static as $name => $xml) { sitemapAtomicWrite($stage . '/' . $name, $xml); $files[] = $name; }
         $hasDates = false;
         try { $hasDates = $pdo->query('SELECT product_id FROM seo_content_updates LIMIT 1')->fetchColumn() !== false; } catch (PDOException $e) { /* migration may not yet be installed */ }
-        // Keep the primary-key stream independent of the small date table. MySQL 5.7
-        // otherwise chooses a block-nested-loop LEFT JOIN and a catalog-wide filesort.
-        $primary = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FORCE INDEX (PRIMARY)' : '';
-        $st = $pdo->prepare("SELECT p.id,p.slug,p.category_id,p.price_usd FROM products p{$primary} WHERE p.active=1 AND p.status='active' AND p.id>:id ORDER BY p.id LIMIT 5000");
+        // Only emit URLs that have a verified affiliate link in affiliate_verified_products.
+        $st = $pdo->prepare("SELECT p.id, p.slug, avp.category_id, avp.price_usd FROM affiliate_verified_products avp JOIN products p ON p.id = avp.product_id WHERE p.active = 1 AND p.status = 'active' AND avp.product_id > :id ORDER BY avp.product_id ASC LIMIT 5000");
         $close = static function () use (&$fp, &$buffer): void { if (is_resource($fp)) { if ($buffer !== '') { if (fwrite($fp, $buffer) !== strlen($buffer)) { throw new RuntimeException('Incomplete sitemap write'); } $buffer = ''; } if (fwrite($fp, '</urlset>') === false || !fflush($fp)) { throw new RuntimeException('Sitemap write failed'); } fclose($fp); $fp = null; } };
         do {
             $st->bindValue(':id', $lastId, PDO::PARAM_INT); $st->execute(); $rows = $st->fetchAll(PDO::FETCH_ASSOC);

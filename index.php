@@ -190,9 +190,18 @@ switch ($route) {
         break;
 
     case 'deal':
-        if ($slug !== '' && getProductBySlug($pdo, $slug) !== null) {
-            header('Location: ' . SITE_URL . '/produto/' . rawurlencode($slug), true, 301);
-            exit;
+        if ($slug !== '') {
+            $dealRow = getProductBySlug($pdo, $slug);
+            if ($dealRow !== null) {
+                if (empty($dealRow['verified_product_id'])) {
+                    header('Cache-Control: no-store');
+                    $catTarget = !empty($dealRow['category_slug']) ? (SITE_URL . '/category/' . rawurlencode((string) $dealRow['category_slug'])) : (SITE_URL . '/');
+                    header('Location: ' . $catTarget, true, 302);
+                    exit;
+                }
+                header('Location: ' . SITE_URL . '/produto/' . rawurlencode($slug), true, 301);
+                exit;
+            }
         }
         http_response_code(404);
         $robotsMeta = 'noindex, follow';
@@ -212,6 +221,13 @@ switch ($route) {
             $canonical = SITE_URL . '/';
             include __DIR__ . '/templates/404.php';
             break;
+        }
+        // Only products with a verified affiliate link from the POST ingestion pipeline are shown.
+        if (empty($p['verified_product_id'])) {
+            header('Cache-Control: no-store');
+            $catTarget = !empty($p['category_slug']) ? (SITE_URL . '/category/' . rawurlencode((string) $p['category_slug'])) : (SITE_URL . '/');
+            header('Location: ' . $catTarget, true, 302);
+            exit;
         }
         $isOutOfStock = (($p['status'] ?? 'active') === 'out_of_stock') || ((int) $p['active'] === 0);
         $history = getPriceHistory($pdo, (int) $p['id'], 30);

@@ -19,16 +19,19 @@ function catalogJumpPages(int $page, int $totalPages): array
     return array_values(array_filter([$page * 2, $page * 2 + 1], static fn(int $target): bool => $target < $totalPages && $target > $page + 3));
 }
 
-/** Hydrate only the requested rows after traversing the existing covering category index. */
+/** Hydrate only verified-affiliate products for a category archive page. */
 function listCategoryArchive(PDO $pdo, int $categoryId, int $limit, int $offset): array
 {
-    $st = $pdo->prepare("SELECT /*+ MAX_EXECUTION_TIME(4000) */ p.* FROM
-        (SELECT id FROM products USE INDEX (idx_products_category_archive)
-         WHERE category_id=:category AND status='active' AND active=1
-         ORDER BY priority_weight DESC, discount_pct DESC, id DESC LIMIT :take OFFSET :skip) page_ids
-        JOIN products p ON p.id=page_ids.id
-        WHERE p.active=1
-        ORDER BY p.priority_weight DESC, p.discount_pct DESC, p.id DESC");
+    $st = $pdo->prepare("SELECT /*+ MAX_EXECUTION_TIME(4000) */ p.*,
+            avp.affiliate_link AS affiliate_link,
+            avp.affiliate_short_link AS affiliate_short_link,
+            avp.price_usd AS price_usd,
+            avp.verified_at AS affiliate_verified_at
+        FROM affiliate_verified_products avp
+        JOIN products p ON p.id = avp.product_id
+        WHERE avp.category_id = :category AND p.status = 'active' AND p.active = 1
+        ORDER BY avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC
+        LIMIT :take OFFSET :skip");
     $st->bindValue(':category', $categoryId, PDO::PARAM_INT);
     $st->bindValue(':take', $limit, PDO::PARAM_INT);
     $st->bindValue(':skip', $offset, PDO::PARAM_INT);

@@ -20,6 +20,14 @@ ServerSignature Off
 # /logs/ holds the DHgate OAuth token cache — never web-accessible.
 RewriteEngine On
 
+# Forward Authorization header to PHP (Apache/CGI/FastCGI)
+RewriteCond %{HTTP:Authorization} .
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Authenticated affiliate-links ingestion API
+RewriteRule ^api/affiliate-links/upload/?$ api/affiliate-links.php?action=upload [L,QSA]
+RewriteRule ^api/affiliate-links/status/?$ api/affiliate-links.php?action=status [L,QSA]
+
     # BEGIN MRHUB BOT & PAGINATION GUARD
     # Bloqueia apenas scrapers sem retorno GEO (mantem Google, Bing, Apple, OpenAI/GPTBot/OAI-SearchBot, ClaudeBot, PerplexityBot, Meta AI e robots.txt/llms.txt liberados)
     RewriteCond %{ENV:REDIRECT_STATUS} ^$
