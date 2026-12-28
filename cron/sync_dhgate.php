@@ -39,8 +39,8 @@
  */
 declare(strict_types=1);
 
-set_time_limit(180);
-ini_set('memory_limit', '128M');
+set_time_limit(PHP_SAPI === 'cli' ? 0 : 180);
+ini_set('memory_limit', PHP_SAPI === 'cli' ? '512M' : '128M');
 
 $isCli = PHP_SAPI === 'cli';
 $start = microtime(true);
@@ -53,6 +53,7 @@ $errors = [];
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../includes/helpers.php';
 require_once __DIR__ . '/../includes/dhgate_api.php';
+require_once __DIR__ . '/../includes/dhgate_scraper.php';
 require_once __DIR__ . '/../includes/sitemap.php';
 
 function dhgateCronLog(string $msg): void
@@ -77,9 +78,14 @@ if (!$isCli) {
         'category' => $_GET['category'] ?? null,
         'dry-run'  => isset($_GET['dry-run']) || isset($_GET['dry']),
         'file'     => $_GET['file'] ?? null,
+        'scrape'      => isset($_GET['scrape']) || !empty($dhgateForceScrape),
+        'url'         => $_GET['url'] ?? null,
+        'rotate'      => isset($_GET['rotate']),
+        'balanced'    => isset($_GET['balanced']),
+        'concurrency' => $_GET['concurrency'] ?? null,
     ];
 } else {
-    $opts = getopt('', ['token:', 'limit::', 'keywords::', 'category::', 'dry-run', 'file::']);
+    $opts = getopt('', ['token:', 'limit::', 'keywords::', 'category::', 'dry-run', 'file::', 'scrape', 'url::', 'rotate', 'balanced', 'concurrency::']);
     $token = $opts['token'] ?? '';
     if (!hash_equals((string) CRON_TOKEN, (string) $token)) {
         fwrite(STDERR, "Invalid token. Use --token=YOUR_TOKEN\n");
@@ -87,13 +93,23 @@ if (!$isCli) {
     }
 }
 
-$dryRun = !empty($opts['dry-run']);
+require_once __DIR__ . '/../includes/job_lock.php';
+catalogMaintenanceLock(dirname(__DIR__));
+
+$dryRun = $isCli ? array_key_exists('dry-run', $opts) : !empty($opts['dry-run']);
+$scrapeMode = !empty($dhgateForceScrape)
+    || ($isCli ? (array_key_exists('scrape', $opts) || !empty($opts['url'])) : (!empty($opts['scrape']) || !empty($opts['url'])));
+$scrapeUrl = isset($opts['url']) && $opts['url'] !== false && $opts['url'] !== '' ? (string) $opts['url'] : null;
+$rotateMode = $isCli ? array_key_exists('rotate', $opts) : !empty($opts['rotate']);
+$balancedMode = ($isCli ? array_key_exists('balanced', $opts) : !empty($opts['balanced'])) || $rotateMode;
+$concurrency = max(1, min(20, (int) ($opts['concurrency'] ?? 12)));
 $limit = max(1, (int) ($opts['limit'] ?? DHGATE_MAX_PRODUCTS_PER_RUN));
 $keywords = isset($opts['keywords']) && $opts['keywords'] !== false
     ? (string) $opts['keywords'] : (string) DHGATE_SEARCH_KEYWORDS;
 $dispCategoryId = isset($opts['category']) && $opts['category'] !== false
     ? (string) $opts['category'] : (string) DHGATE_DISP_CATEGORY_ID;
-$localFile = !empty($opts['file']) ? (string) $opts['file'] : null;
+$localFile = !empty($opts['file']) ? (string) $opts['file']
+    : ((!$scrapeMode && defined('DHGATE_FEED_FILE') && (string) DHGATE_FEED_FILE !== '' && !dhgateCredentialsConfigured()) ? (string) DHGATE_FEED_FILE : null);
 
 if (DHGATE_AFFILIATE_ID === 'YOUR_DHGATE_AFFILIATE_ID_HERE' && DHGATE_LINK_TEMPLATE === '') {
     dhgateCronLog('WARNING: DHGATE_AFFILIATE_ID is still a placeholder — affiliate links will be clean product URLs and sales will NOT be attributed. Fill it in config/config.php.');
@@ -128,12 +144,28 @@ try {
     }
 
     $partnerDbId = $pdo !== null ? ensureDhgatePartner($pdo, $dryRun) : 0;
+    // Preload existing products + slugs for O(1) lookup during large batch runs (30k+)
+    $existingByAwinId = [];
+    $knownSlugs = [];
+    if ($pdo !== null && !$dryRun && $partnerDbId > 0) {
+        $stEx = $pdo->prepare("SELECT id, awin_product_id, price_usd, title, discount_pct, seo_title FROM products WHERE partner_id = ?");
+        $stEx->execute([$partnerDbId]);
+        while ($exRow = $stEx->fetch()) {
+            $existingByAwinId[$exRow['awin_product_id']] = $exRow;
+        }
+        $stSl = $pdo->query("SELECT slug FROM products");
+        while ($slRow = $stSl->fetch(PDO::FETCH_NUM)) {
+            $knownSlugs[$slRow[0]] = true;
+        }
+    }
     $imported = 0;
     $samples = [];
+    $txOpen = false;
+    $txBatch = 0;
 
-    $onRow = function (array $row) use ($pdo, $categoryIds, $partnerDbId, $dryRun, $limit, &$imported, &$new, &$updated, &$skipped, &$errors, &$samples): void {
+    $onRow = function (array $row) use ($pdo, $categoryIds, $partnerDbId, $dryRun, $limit, &$existingByAwinId, &$knownSlugs, &$imported, &$new, &$updated, &$skipped, &$errors, &$samples, &$txOpen, &$txBatch): ?string {
         if ($imported >= $limit) {
-            return;
+            return null;
         }
         $mapped = mapDhgateItem($row, $categoryIds);
         if (!$mapped['ok']) {
@@ -141,7 +173,7 @@ try {
             if (count($errors) < 50) {
                 $errors[] = '[DHgate direct] skipped ' . ($row['itemCode'] ?? '?') . ': ' . $mapped['reason'];
             }
-            return;
+            return null;
         }
         $p = $mapped['product'];
         $imported++;
@@ -150,15 +182,27 @@ try {
         }
         if ($dryRun || $pdo === null) {
             $new++; // count as "would import"
-            return;
+            return (string) $p['category_slug'];
         }
-        $r = upsertDhgateProduct($pdo, $p, $partnerDbId);
+        if (!$txOpen) {
+            $pdo->beginTransaction();
+            $txOpen = true;
+        }
+        $r = upsertDhgateProduct($pdo, $p, $partnerDbId, $existingByAwinId, $knownSlugs);
         if ($r === 'new') $new++;
         elseif ($r === 'updated') $updated++;
+        $txBatch++;
+        if ($txBatch >= 200) {
+            $pdo->commit();
+            $txOpen = false;
+            $txBatch = 0;
+        }
+        return (string) $p['category_slug'];
     };
 
     dhgateCronLog('DHgate direct sync starting'
-        . ($keywords !== '' ? " keywords=\"{$keywords}\"" : '')
+        . ($scrapeMode ? ' [SCRAPER]' : '')
+        . ($scrapeUrl !== null ? " url=\"{$scrapeUrl}\"" : ($keywords !== '' ? " keywords=\"{$keywords}\"" : ''))
         . ($dispCategoryId !== '' ? " dispCategoryId={$dispCategoryId}" : '')
         . " limit={$limit}" . ($dryRun ? ' [DRY RUN]' : '') . '.');
 
@@ -169,17 +213,56 @@ try {
             if ($imported >= $limit) break;
         }
         dhgateCronLog("Imported {$imported} from local file {$localFile} (" . count($rows) . ' rows read).');
+    } elseif ($scrapeMode) {
+        if ($scrapeUrl !== null) {
+            $row = dhgateScrapeProductUrl($scrapeUrl);
+            if ($row === null) {
+                throw new RuntimeException("Could not extract product JSON-LD from {$scrapeUrl}");
+            }
+            $onRow($row);
+            dhgateCronLog("Scraped 1 product URL, {$imported} imported, {$skipped} skipped.");
+        } else {
+            $kwRaw = $keywords !== '' ? $keywords : ($balancedMode ? '' : (defined('DHGATE_SCRAPER_KEYWORDS') ? (string) DHGATE_SCRAPER_KEYWORDS : ''));
+            $kwList = array_values(array_filter(array_map('trim', explode(',', $kwRaw)), fn($k) => $k !== ''));
+            if ($balancedMode || $limit > 48) {
+                $res = fetchDhgateBalancedConcurrent(
+                    $limit,
+                    $onRow,
+                    $concurrency,
+                    $rotateMode,
+                    $kwList !== [] ? $kwList : null,
+                    function (int $accepted, int $pages, array $cats) use ($limit): void {
+                        if ($pages % 10 === 0 || $accepted >= $limit) {
+                            dhgateCronLog("  progress: {$accepted}/{$limit} products ({$pages} pages)");
+                        }
+                    }
+                );
+                dhgateCronLog("Balanced scraper fetched {$res['fetched']} unique product(s) across {$res['pages']} page(s), {$imported} imported, {$skipped} skipped.");
+            } else {
+                if ($kwList === []) {
+                    throw new RuntimeException('No scraper keywords provided. Pass --keywords="wireless earbuds,desk lamp" or set DHGATE_SCRAPER_KEYWORDS in .env.');
+                }
+                $delayMs = defined('DHGATE_SCRAPER_DELAY_MS') ? max(0, (int) DHGATE_SCRAPER_DELAY_MS) : 500;
+                $seen = fetchDhgateScrapedItems($kwList, $limit, $onRow, $delayMs);
+                dhgateCronLog("Scraper fetched {$seen} unique product(s) across " . count($kwList) . " keyword(s), {$imported} imported, {$skipped} skipped.");
+            }
+        }
     } else {
         if (!dhgateCredentialsConfigured()) {
             throw new RuntimeException(
                 'DHgate credentials are placeholders. Fill DHGATE_APP_KEY, '
                 . 'DHGATE_APP_SECRET, DHGATE_REFRESH_TOKEN and DHGATE_AFFILIATE_ID '
-                . 'in config/config.php (see docs/DHGATE-DIRECT-API.md), '
-                . 'or test offline with --file=tools/sample_dhgate.json --dry-run.'
+                . 'in .env or config/config.php (see docs/DHGATE-DIRECT-API.md), '
+                . 'run with --scrape, or test offline with --file=tools/sample_dhgate.json --dry-run.'
             );
         }
         $seen = fetchDhgateItems($keywords, $dispCategoryId, $limit, $onRow);
         dhgateCronLog("API returned {$seen} rows, {$imported} imported, {$skipped} skipped.");
+    }
+
+    if ($txOpen && $pdo !== null) {
+        $pdo->commit();
+        $txOpen = false;
     }
 
     foreach ($samples as $p) {
@@ -190,10 +273,13 @@ try {
     }
 
     if (!$dryRun && $pdo !== null) {
-        $deactivated = deactivateStaleDhgate($pdo, $partnerDbId);
+        // A keyword/API subset cannot prove a product is unavailable.
         generateDhgateSitemap($pdo);
     }
 } catch (Throwable $e) {
+    if ($txOpen && $pdo !== null && $pdo->inTransaction()) {
+        $pdo->rollBack();
+    }
     $errors[] = 'General: ' . $e->getMessage();
     dhgateCronLog('ERROR — ' . $e->getMessage());
 }
@@ -216,8 +302,11 @@ if ($errors !== []) {
 // ============================================================
 
 /**
- * Read a local test file: {"itemList":[...]}, a bare JSON array,
- * or JSONL (one item object per line).
+ * Read a local test / feed / scraper export file:
+ *   - {"itemList":[...]} JSON
+ *   - Bare JSON array of item rows
+ *   - JSONL (one JSON object per line)
+ *   - CSV with header row (.csv)
  *
  * @return array<int, array>
  */
@@ -225,6 +314,38 @@ function readDhgateLocalFile(string $path): array
 {
     if (!is_readable($path)) {
         throw new RuntimeException("Local file not readable: {$path}");
+    }
+    if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'csv') {
+        $fh = fopen($path, 'rb');
+        if ($fh === false) {
+            throw new RuntimeException("Could not open CSV file: {$path}");
+        }
+        $headers = fgetcsv($fh);
+        if (!is_array($headers) || $headers === []) {
+            fclose($fh);
+            throw new RuntimeException("CSV file has no header row: {$path}");
+        }
+        $headers = array_map(fn($h) => trim((string) preg_replace('/^\xEF\xBB\xBF/', '', (string) $h)), $headers);
+        $rows = [];
+        while (($cols = fgetcsv($fh)) !== false) {
+            if ($cols === [null] || $cols === []) {
+                continue;
+            }
+            $row = [];
+            foreach ($headers as $idx => $colName) {
+                if ($colName !== '') {
+                    $row[$colName] = $cols[$idx] ?? '';
+                }
+            }
+            if ($row !== []) {
+                $rows[] = $row;
+            }
+        }
+        fclose($fh);
+        if ($rows === []) {
+            throw new RuntimeException("CSV file has no readable DHgate rows: {$path}");
+        }
+        return $rows;
     }
     $raw = trim((string) file_get_contents($path));
     $decoded = json_decode($raw, true);
@@ -282,7 +403,7 @@ function ensureDhgatePartner(PDO $pdo, bool $dryRun): int
  * Upsert one mapped DHgate product. Same table, same SEO rules
  * and price-history behaviour as upsertProduct() in sync_awin.php.
  */
-function upsertDhgateProduct(PDO $pdo, array $p, int $partnerDbId): string
+function upsertDhgateProduct(PDO $pdo, array $p, int $partnerDbId, ?array &$existingByAwinId = null, ?array &$knownSlugs = null): string
 {
     $seo = [
         'clean_title' => $p['clean_title'] ?? null,
@@ -302,12 +423,33 @@ function upsertDhgateProduct(PDO $pdo, array $p, int $partnerDbId): string
         ];
     }
 
-    $st = $pdo->prepare("SELECT id, price_usd, title, discount_pct, seo_title FROM products WHERE awin_product_id = ? AND partner_id = ? LIMIT 1");
-    $st->execute([$p['awin_product_id'], $partnerDbId]);
-    $ex = $st->fetch();
+    if ($existingByAwinId !== null) {
+        $ex = $existingByAwinId[$p['awin_product_id']] ?? null;
+    } else {
+        $st = $pdo->prepare("SELECT id, price_usd, title, discount_pct, seo_title FROM products WHERE awin_product_id = ? AND partner_id = ? LIMIT 1");
+        $st->execute([$p['awin_product_id'], $partnerDbId]);
+        $ex = $st->fetch() ?: null;
+    }
 
     if (!$ex) {
-        $slug = slugUnique($pdo, $p['slug']);
+        if ($knownSlugs !== null) {
+            $base = $p['slug'];
+            $slug = $base;
+            if (isset($knownSlugs[$slug])) {
+                // Fast deterministic suffix from item code to avoid O(N^2) collision scans
+                $codePart = preg_replace('/[^a-z0-9]/i', '', (string) $p['awin_product_id']) ?? '';
+                $suffix = '-' . substr($codePart, -6);
+                $slug = mb_substr($base, 0, MAX_SLUG_LENGTH - mb_strlen($suffix)) . $suffix;
+                $i = 2;
+                while (isset($knownSlugs[$slug])) {
+                    $suf2 = '-' . $i++;
+                    $slug = mb_substr($base, 0, MAX_SLUG_LENGTH - mb_strlen($suf2)) . $suf2;
+                }
+            }
+            $knownSlugs[$slug] = true;
+        } else {
+            $slug = slugUnique($pdo, $p['slug']);
+        }
         $pdo->prepare("
             INSERT INTO products
             (awin_product_id, partner_id, category_id, title, slug, clean_title, h1, seo_title, seo_description, seo_keywords,
@@ -326,6 +468,15 @@ function upsertDhgateProduct(PDO $pdo, array $p, int $partnerDbId): string
         $pid = (int) $pdo->lastInsertId();
         $pdo->prepare("INSERT INTO price_history (product_id, price) VALUES (?,?)")
             ->execute([$pid, $p['price_usd']]);
+        if ($existingByAwinId !== null) {
+            $existingByAwinId[$p['awin_product_id']] = [
+                'id'           => $pid,
+                'price_usd'    => $p['price_usd'],
+                'title'        => $p['title'],
+                'discount_pct' => $p['discount_pct'],
+                'seo_title'    => $seo['seo_title'],
+            ];
+        }
         return 'new';
     }
 

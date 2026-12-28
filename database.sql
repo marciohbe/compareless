@@ -70,10 +70,12 @@ CREATE TABLE IF NOT EXISTS `categories` (
 CREATE TABLE IF NOT EXISTS `products` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `awin_product_id` VARCHAR(100) NOT NULL COMMENT 'Feed field "id" (Google format)',
+  `dhgate_id` VARCHAR(64) NULL DEFAULT NULL COMMENT 'Unique DHgate SKU/ID from XML feed <g:id>',
   `partner_id` INT UNSIGNED NOT NULL,
   `category_id` INT UNSIGNED NOT NULL,
+  `category_slug` VARCHAR(100) NULL DEFAULT NULL COMMENT 'Denormalized category slug for fast queries',
   `title` VARCHAR(255) NOT NULL,
-  `slug` VARCHAR(65) NOT NULL COMMENT 'Max 65 chars, ASCII, per spec',
+  `slug` VARCHAR(160) NOT NULL COMMENT 'Unique SEO slug: {clean-title}-{dhgate_id}',
   `clean_title` VARCHAR(255) NULL DEFAULT NULL COMMENT 'Spam stripped, duplicate words removed — used for H1 / card / alt (SEO/GEO audit 2026-12-04)',
   `h1` VARCHAR(120) NULL DEFAULT NULL COMMENT 'Keyword-rich H1, no price, max 80 chars — never the raw feed title',
   `seo_title` VARCHAR(70) NULL DEFAULT NULL COMMENT '50-60 chars, keyword first, price + discount, brand last',
@@ -82,6 +84,9 @@ CREATE TABLE IF NOT EXISTS `products` (
   `price_usd` DECIMAL(10,2) NOT NULL,
   `original_price_usd` DECIMAL(10,2) NULL DEFAULT NULL,
   `discount_pct` TINYINT UNSIGNED NULL DEFAULT NULL COMMENT '0-85. Discounts >85% are rejected as unrealistic.',
+  `commission_tier` CHAR(1) NULL DEFAULT NULL COMMENT 'DHgate commission tier: A (<4%) .. G (15-22%)',
+  `priority_weight` TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Storefront priority weight: Tier G=7 .. Tier A=1',
+  `commission_rate` DECIMAL(5,2) NULL DEFAULT NULL COMMENT 'Parsed commission % from <g:custom_label_0>',
   `brand` VARCHAR(150) NULL DEFAULT NULL,
   `image_url` VARCHAR(500) NULL DEFAULT NULL,
   `affiliate_link` VARCHAR(1000) NOT NULL COMMENT 'Awin deep link (aw_deep_link or cread.php)',
@@ -92,12 +97,26 @@ CREATE TABLE IF NOT EXISTS `products` (
   `description` TEXT NULL DEFAULT NULL,
   `specs` JSON NULL DEFAULT NULL,
   `active` TINYINT(1) NOT NULL DEFAULT 1,
+  `status` ENUM('active', 'out_of_stock') NOT NULL DEFAULT 'active' COMMENT 'active or out_of_stock (avoids mass 404s)',
   `last_checked` DATETIME NULL DEFAULT NULL,
   `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_products_awin_partner` (`awin_product_id`, `partner_id`),
+  UNIQUE KEY `uk_products_dhgate_id` (`dhgate_id`),
   UNIQUE KEY `uk_products_slug` (`slug`),
+  KEY `idx_products_commission_tier` (`commission_tier`),
+  KEY `idx_products_priority_weight` (`priority_weight`),
+  KEY `idx_products_category_slug` (`category_slug`),
+  KEY `idx_products_status` (`status`),
+  KEY `idx_products_status_priority` (`status`, `priority_weight`, `discount_pct`),
+  KEY `idx_products_status_priority_id` (`status`, `priority_weight`, `discount_pct`, `id`),
+  KEY `idx_products_status_rating_prio` (`status`, `rating`, `priority_weight`, `discount_pct`),
+  KEY `idx_products_status_prio_rating` (`status`, `priority_weight`, `rating`, `discount_pct`),
+  KEY `idx_products_cat_status_priority` (`category_id`, `status`, `priority_weight`, `discount_pct`),
+  KEY `idx_products_category_archive` (`category_id`, `status`, `active`, `priority_weight`, `discount_pct`, `id`),
+  KEY `idx_products_cat_status_rating` (`category_id`, `status`, `rating`, `priority_weight`, `discount_pct`),
+  KEY `idx_products_status_id` (`status`, `id`),
   KEY `idx_products_category_active_price` (`category_id`, `active`, `price_usd`),
   KEY `idx_products_partner_active` (`partner_id`, `active`),
   KEY `idx_products_active_discount` (`active`, `discount_pct`),
@@ -149,7 +168,7 @@ CREATE TABLE IF NOT EXISTS `cron_logs` (
 -- SEED: partner allowlist — DHgate (90689) ONLY
 -- ============================================================
 INSERT INTO `partners` (`id`, `awin_advertiser_id`, `name`, `slug`, `locale`, `commission_note`, `active`) VALUES
-(1, 90689, 'DHgate', 'dhgate', 'en_SG', '2%-51% commission, 30-day cookie', 1)
+(1, 90689, 'DHgate', 'dhgate', 'en_SG', '3%-60% commission (DHgate direct programme)', 1)
 ON DUPLICATE KEY UPDATE
   `name` = VALUES(`name`),
   `locale` = VALUES(`locale`),
@@ -162,13 +181,13 @@ ON DUPLICATE KEY UPDATE
 INSERT INTO `categories` (`id`, `name`, `slug`, `description_seo`, `guide_text`, `keywords_api`, `sort_order`, `active`) VALUES
 (1, 'Electronics', 'electronics',
  'Electronics deals in Singapore, Malaysia & the Philippines: earbuds, smartwatches, speakers & gadgets at verified prices in USD. Compare now!',
- 'Guide — Electronics: check battery life, warranty and seller ratings before you buy. Wireless earbuds should hold at least 4 hours per charge; smartwatches need to match your phone system (iOS or Android); and speakers sound best when the wattage fits the room. Compare USD prices across our Awin partners, look at the discount against the original price, and confirm shipping and import fees on the partner store before checkout.',
+ 'Guide — Electronics: check battery life, warranty and seller ratings before you buy. Wireless earbuds should hold at least 4 hours per charge; smartwatches need to match your phone system (iOS or Android); and speakers sound best when the wattage fits the room. Compare USD prices across DHgate and our verified partners, look at the discount against the original price, and confirm shipping and import fees on the partner store before checkout.',
  '["phone", "smartphone", "tablet", "earbuds", "earphone", "headphone", "speaker", "camera", "smartwatch", "watch", "tv", "television", "drone", "gadget", "electronics", "audio", "charger", "cable", "power bank"]',
  1, 1),
 
 (2, 'Fashion & Apparel', 'fashion-apparel',
  'Fashion deals in Singapore, Malaysia & the Philippines: dresses, jackets, shoes & outfits at verified prices in USD. Compare now!',
- 'Guide — Fashion & Apparel: always check the size chart, not just S/M/L — Asian sizing often runs smaller than US or EU sizes. Read the fabric mix (cotton and linen breathe best in tropical heat), check return terms, and compare the same item across sellers. Dresses, jackets and shoes in this category are curated from our Awin partners with the discount shown against the original price.',
+ 'Guide — Fashion & Apparel: always check the size chart, not just S/M/L — Asian sizing often runs smaller than US or EU sizes. Read the fabric mix (cotton and linen breathe best in tropical heat), check return terms, and compare the same item across sellers. Dresses, jackets and shoes in this category are curated from DHgate and our verified partners with the discount shown against the original price.',
  '["dress", "shirt", "t-shirt", "jacket", "coat", "pants", "jeans", "skirt", "shoes", "sneaker", "clothing", "apparel", "fashion", "hoodie", "sweater", "blouse", "outfit"]',
  2, 1),
 
@@ -186,13 +205,13 @@ INSERT INTO `categories` (`id`, `name`, `slug`, `description_seo`, `guide_text`,
 
 (5, 'Computers & Networking', 'computers-networking',
  'Computer deals in Singapore, Malaysia & the Philippines: laptops, keyboards, monitors & networking gear at verified prices in USD. Compare now!',
- 'Guide — Computers & Networking: match the specs to the job — 8 GB of RAM is fine for browsing and office work, 16 GB is better for editing and gaming. Check the keyboard layout (US layout is most common in Asia), the warranty coverage for your country, and whether the charger plug fits your socket. Compare USD prices and discounts across our Awin partners before checkout.',
+ 'Guide — Computers & Networking: match the specs to the job — 8 GB of RAM is fine for browsing and office work, 16 GB is better for editing and gaming. Check the keyboard layout (US layout is most common in Asia), the warranty coverage for your country, and whether the charger plug fits your socket. Compare USD prices and discounts across DHgate and our verified partners before checkout.',
  '["laptop", "computer", "pc", "keyboard", "mouse", "monitor", "router", "networking", "ssd", "hard drive", "motherboard", "printer", "webcam", "graphics card"]',
  5, 1),
 
 (6, 'Toys & Hobbies', 'toys-hobbies',
  'Toys & hobbies deals in Singapore, Malaysia & the Philippines: games, puzzles, RC toys & collectibles at verified prices in USD. Compare now!',
- 'Guide — Toys & Hobbies: check the recommended age and safety marks before buying toys for children, and confirm batteries are included or not. RC toys and drones may be subject to local rules in Singapore, Malaysia and the Philippines — check weight limits and no-fly zones. Board games and puzzles make great gifts; compare prices and discounts across our Awin partners.',
+ 'Guide — Toys & Hobbies: check the recommended age and safety marks before buying toys for children, and confirm batteries are included or not. RC toys and drones may be subject to local rules in Singapore, Malaysia and the Philippines — check weight limits and no-fly zones. Board games and puzzles make great gifts; compare prices and discounts across DHgate and our verified partners.',
  '["toy", "toys", "hobby", "game", "gaming", "puzzle", "doll", "lego", "building blocks", "rc", "board game", "collectible", "model kit"]',
  6, 1),
 
@@ -204,7 +223,7 @@ INSERT INTO `categories` (`id`, `name`, `slug`, `description_seo`, `guide_text`,
 
 (8, 'Automotive', 'automotive',
  'Automotive deals in Singapore, Malaysia & the Philippines: car accessories, tools & parts at verified prices in USD. Compare now!',
- 'Guide — Automotive: confirm the part fits your exact car make, model and year before ordering — a wrong fitment is the most common reason for returns. Car accessories such as dash cams need a compatible power source and memory card, and tyres must match your rim size and load rating. Compare USD prices and discounts across our Awin partners.',
+ 'Guide — Automotive: confirm the part fits your exact car make, model and year before ordering — a wrong fitment is the most common reason for returns. Car accessories such as dash cams need a compatible power source and memory card, and tyres must match your rim size and load rating. Compare USD prices and discounts across DHgate and our verified partners.',
  '["car", "automotive", "auto", "vehicle", "motorcycle", "tyre", "tire", "dash cam", "car accessory", "car charger", "seat cover", "car mat"]',
  8, 1)
 ON DUPLICATE KEY UPDATE

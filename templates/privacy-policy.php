@@ -1,17 +1,39 @@
 <?php include __DIR__ . '/header.php'; ?>
-<nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / Privacy Policy</nav>
-<h1>Privacy Policy</h1>
-<p class="lead">Last updated: December 2026. MrHub Compara (mrhubcompara.com) respects your privacy. This page explains what we collect and why.</p>
-<h2>What we collect</h2>
-<p>We collect very little: anonymous usage statistics (pages visited, search terms) to improve the portal, and the data you send us if you contact us by email. We do not ask for payment details — purchases happen on the partner store, not here.</p>
-<h2>Cookies</h2>
-<p>We use essential cookies to keep the site working (for example, your search and filter choices). Our affiliate partner Awin may set its own cookies when you click a deal link, to track the referral and pay the commission. You can block cookies in your browser settings.</p>
-<h2>Affiliate links</h2>
-<p>Links to partner stores are affiliate links (Awin). Clicking one may share a referral identifier with Awin and the partner store, so the sale can be attributed to us. We may earn a commission at no extra cost to you.</p>
-<h2>Third parties</h2>
-<p>When you leave mrhubcompara.com for a partner store (for example DHgate), that store’s own privacy policy applies. We are not responsible for their data practices.</p>
-<h2>Your rights</h2>
-<p>Depending on where you live (Singapore PDPA, Malaysia PDPA, Philippines DPA), you may ask us what data we hold about you, and ask us to correct or delete it. Contact us at <?= esc(SITE_EMAIL) ?>.</p>
-<h2>Changes</h2>
-<p>If this policy changes, we will update the date above. Continued use of the site means you accept the current version.</p>
+<?php
+$verifiedIso = gmdate('c', filemtime(__FILE__));
+$verifiedDisplay = date('d M Y', filemtime(__FILE__));
+jsonLd(breadcrumbLd([
+    ['name' => 'Home', 'url' => SITE_URL . '/'],
+    ['name' => 'Privacy Policy', 'url' => $canonical],
+]));
+jsonLd(webPageLd($title ?? 'Privacy Policy | MrHub Compara', $desc ?? '', $canonical, 'WebPage', $verifiedIso));
+?>
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="/">Home</a>
+  <span class="sep" aria-hidden="true">/</span>
+  <span aria-current="page">Privacy Policy</span>
+</nav>
+
+<section class="page-hero">
+  <span class="freshness-tag">Last updated: <time datetime="<?= esc($verifiedIso) ?>"><?= esc($verifiedDisplay) ?></time></span>
+  <h1>Privacy Policy</h1>
+  <p class="geo-answer">MrHub Compara (finds.mrhubcompara.com) operates as an independent affiliate deal-comparison portal and collects only minimal operational data needed to keep search, filtering, and referral links working reliably. We never collect payment card details, bank credentials, or shipping addresses because every checkout takes place directly on DHgate under DHgate's own buyer protection and privacy terms.</p>
+</section>
+
+<section class="guide">
+  <h2>What we collect</h2>
+  <p>We collect minimal operational data such as basic access logs and search queries to keep the portal fast and accurate. We never collect payment cards or shipping addresses — all purchases take place on DHgate.</p>
+
+  <h2>Cookies &amp; referral tracking</h2>
+  <p>Essential cookies keep search and filter state working smoothly. When you click an outbound deal link, DHgate may set its own referral cookie or apply Server-to-Server (S2S) parameters to attribute the commission. You can disable cookies in your browser settings at any time.</p>
+
+  <h2>Affiliate links</h2>
+  <p>All “View deal” buttons on MrHub Compara are DHgate affiliate links. Clicking one sends a referral identifier to DHgate so qualifying purchases may earn us a commission at no extra cost to you.</p>
+
+  <h2>Third-party stores</h2>
+  <p>Once you leave MrHub Compara for DHgate or any partner store, that store’s own privacy policy and terms of service apply.</p>
+
+  <h2>Your data rights</h2>
+  <p>Under Singapore PDPA, Malaysia PDPA, and Philippines DPA, you may request access to, correction of, or deletion of personal information you have sent us. Contact us at <a href="mailto:<?= esc(SITE_EMAIL) ?>"><?= esc(SITE_EMAIL) ?></a>.</p>
+</section>
 <?php include __DIR__ . '/footer.php'; ?>

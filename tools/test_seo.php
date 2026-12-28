@@ -144,14 +144,15 @@ check(($ld['offers']['priceCurrency'] ?? '') === 'USD', 'productLd() priceCurren
 // -----------------------------------------------------------------
 // 5. Sitemap chunking (pure, no DB)
 // -----------------------------------------------------------------
-echo "\nSitemap chunking (5,000 URLs per file):\n";
+echo "\nSitemap chunking (50,000 URLs per file):\n";
 $cases = [
     0 => 0,
     1 => 1,
-    5000 => 1,
-    5001 => 2,
-    12345 => 3,
-    25000 => 5,
+    50000 => 1,
+    50001 => 2,
+    120000 => 3,
+    250000 => 5,
+    1675370 => 34,
 ];
 foreach ($cases as $total => $expectedFiles) {
     $got = sitemapChunkCount($total);
@@ -162,7 +163,7 @@ foreach ($cases as $total => $expectedFiles) {
         $names === [] ? '(none)' : implode(', ', $names)
     );
 }
-check(sitemapUrlsPerFile() === 5000, 'SITEMAP_URLS_PER_FILE is 5000');
+check(sitemapUrlsPerFile() === 50000, 'SITEMAP_URLS_PER_FILE is 50000');
 
 // -----------------------------------------------------------------
 // Summary

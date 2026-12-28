@@ -1,0 +1,84 @@
+.env
+logs/
+sitemap.xml
+sitemap-*.xml
+
+storage/
+
+# === MRHUB SAFE SYNC GITIGNORE ===
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+.claude/
+
+# Local databases & dumps
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+*.sql.gz
+*.sql.bak
+*.ndjson.gz
+data/db.json
+storage/backups/
+storage/exports/
+storage/audits/
+storage/private/
+storage/logs/
+storage/cache/
+storage/tmp/
+relatorios/auditoria-sitemap/
+
+# Archives & backups
+*.zip
+*.rar
+*.7z
+*.tar
+*.tar.gz
+*.bak
+_backup*/
+exports/*.zip
+
+# Logs, caches, temp & browser profiles
+*.log
+cache/
+logs/
+tmp/
+scratch/
+.cache/
+.chrome_limpo/
+scripts/.chrome_limpo/
+scripts/.perfil_firefox_ml_node/
+scripts/*/estado/
+.phpunit.cache/
+.impeccable/
+__pycache__/
+*.pyc
+.vscode/
+.vs/
+.aistudio/
+.agents/
+test-results/
+artifacts/
+
+# Dependencies & build artifacts
+node_modules/
+vendor/
+dist/
+build/
+
+# Large binaries & AI models
+*.onnx
+*.ort
+*.tflite
+*.dll
+*.exe

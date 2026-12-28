@@ -79,7 +79,10 @@ if (!$isCli) {
     }
 }
 
-$dryRun = !empty($opts['dry-run']);
+require_once __DIR__ . '/../includes/job_lock.php';
+catalogMaintenanceLock(dirname(__DIR__));
+
+$dryRun = $isCli ? array_key_exists('dry-run', $opts) : !empty($opts['dry-run']);
 $limitPerPartner = max(1, (int) ($opts['limit'] ?? AWIN_MAX_PRODUCTS_PER_RUN));
 $onlyPartner = !empty($opts['partner']) ? (int) $opts['partner'] : null;
 $localFile = !empty($opts['file']) ? (string) $opts['file'] : null;
@@ -169,10 +172,7 @@ try {
             cronLog("Partner {$partner['name']}: ERROR — " . $e->getMessage());
         }
 
-        // Deactivate this partner's products not seen in 15 days.
-        if (!$dryRun) {
-            $deactivated += deactivateStale($pdo, $partnerDbId);
-        }
+        // No deactivation from capped feeds; only explicit availability or completed XML tiers are authoritative.
 
         logRun($pdo, $advId, $new, $updated, 0, $skipped, [], $start, empty($errors) ? 'success' : 'partial');
 

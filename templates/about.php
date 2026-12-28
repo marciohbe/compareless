@@ -1,21 +1,59 @@
 <?php include __DIR__ . '/header.php'; ?>
-<?php jsonLd(organizationLd()); ?>
-<nav class="breadcrumb" aria-label="You are here"><a href="/">Home</a> / About</nav>
-<h1>About MrHub Compara</h1>
-<p class="lead">MrHub Compara compares daily deals from Awin affiliate partners — starting with DHgate — for shoppers in Singapore, Malaysia and the Philippines.</p>
-<h2>What we do</h2>
-<p>We curate products from the Awin publisher product feed, check their prices every day, and show the real discount against the original price — all in USD. When you click “View deal”, you go to the partner store, where the purchase is completed.</p>
-<h2>What we do not do</h2>
-<p>We do not sell products, we do not handle payments or shipping, and we do not set the final price. The partner store does. Prices can change between our daily check and your checkout — always confirm the final price before you buy.</p>
-<h2>How we earn</h2>
-<p>Links to our partners are affiliate links. If you buy through one, we may earn a commission at no extra cost to you. That is how the portal stays free.</p>
-<h2>Our quality rules</h2>
-<ul>
-  <li>Only partners in our Awin allowlist are ever imported (DHgate, advertiser 90689, at launch).</li>
-  <li>Only products in stock, with a title, image and link, are shown.</li>
-  <li>Discounts above 85% are rejected as unrealistic and never displayed.</li>
-  <li>Counterfeit and replica keywords are filtered out.</li>
-  <li>Products not seen for 15 days are deactivated automatically.</li>
-</ul>
-<p><a class="btn" href="/">Browse today’s deals</a></p>
+<?php
+$verifiedIso = gmdate('c', filemtime(__FILE__));
+$verifiedDisplay = date('d M Y', filemtime(__FILE__));
+jsonLd(breadcrumbLd([
+    ['name' => 'Home', 'url' => SITE_URL . '/'],
+    ['name' => 'About', 'url' => $canonical],
+]));
+jsonLd(organizationLd());
+jsonLd(webPageLd($title ?? 'About MrHub Compara', $desc ?? '', $canonical, 'AboutPage', $verifiedIso));
+?>
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="/">Home</a>
+  <span class="sep" aria-hidden="true">/</span>
+  <span aria-current="page">About</span>
+</nav>
+
+<section class="page-hero">
+  <span class="freshness-tag">Policy updated: <time datetime="<?= esc($verifiedIso) ?>"><?= esc($verifiedDisplay) ?></time></span>
+  <h1>About MrHub Compara</h1>
+  <p class="geo-answer">MrHub Compara (finds.mrhubcompara.com) is an independent affiliate deal-curation and price-tracking portal dedicated to helping shoppers compare verified DHgate listings in USD. Instead of manually browsing raw marketplace feeds, shoppers can search and filter more than one million screened products across eight categories, check historical USD price movements, and click directly through to DHgate for protected checkout. MrHub Compara never sells inventory, processes payment cards, or ships orders; all fulfillment, warranties, and buyer protection stay directly with DHgate. Outbound product links use official DHgate affiliate tracking, meaning qualifying purchases may generate a referral commission at zero additional cost to the shopper.</p>
+</section>
+
+<section class="info-grid" aria-label="Mission and standards">
+  <article class="info-card">
+    <span class="info-card-icon"><?= uiIcon('search', 'icon') ?></span>
+    <div>
+      <h3>What we do</h3>
+      <p>We stream DHgate’s 7 official commission-tier XML feeds daily, normalize USD prices, and track price history so real markdowns stand out clearly.</p>
+    </div>
+  </article>
+  <article class="info-card">
+    <span class="info-card-icon"><?= uiIcon('shield', 'icon') ?></span>
+    <div>
+      <h3>What we do not do</h3>
+      <p>We do not sell inventory, process card payments, or ship parcels. Clicking “View Deal on DHgate” opens DHgate where buyer protection applies.</p>
+    </div>
+  </article>
+  <article class="info-card">
+    <span class="info-card-icon"><?= uiIcon('tag', 'icon') ?></span>
+    <div>
+      <h3>How we stay free</h3>
+      <p>Outbound links carry DHgate’s direct affiliate tracking (<code>rel="sponsored"</code>). If you complete a purchase on DHgate, we may earn a commission at zero extra cost.</p>
+    </div>
+  </article>
+</section>
+
+<section class="guide" aria-labelledby="title-quality-rules">
+  <h2 id="title-quality-rules">What are our quality &amp; curation rules?</h2>
+  <ul>
+    <li>Only allowlisted, verified partner feeds are imported — powered by DHgate’s 7 official affiliate XML feeds (Tiers A–G).</li>
+    <li>Only in-stock listings with a clean title, valid HTTPS image URL, and canonical DHgate product URL pass validation.</li>
+    <li>Discounts exceeding 85% are rejected automatically as unrealistic and never displayed.</li>
+    <li>Listings containing replica, counterfeit, or fake-brand keywords are blocked prior to database insertion.</li>
+    <li>Products missing from the latest full feed sync are marked as <code>out_of_stock</code> (retaining HTTP 200 and <code>OutOfStock</code> schema instead of causing mass 404 errors).</li>
+  </ul>
+  <p><a class="btn" href="/">Browse today’s verified deals</a></p>
+</section>
 <?php include __DIR__ . '/footer.php'; ?>

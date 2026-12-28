@@ -1,7 +1,7 @@
 # ============================================================
 # MrHub Compara — .htaccess
 # Apache + cPanel (HostGator)
-# Domain: https://mrhubcompara.com
+# Domain: https://finds.mrhubcompara.com
 # ============================================================
 
 # --- Basic security ---
@@ -19,14 +19,25 @@ ServerSignature Off
 # CLI. tools/test_awin.php also enforces the token for web access.
 # /logs/ holds the DHgate OAuth token cache — never web-accessible.
 RewriteEngine On
-RewriteRule ^(config|includes|logs)/ - [F,L]
 
-# --- Force HTTPS and non-www ---
+    # BEGIN MRHUB BOT & PAGINATION GUARD
+    # Bloqueia apenas scrapers sem retorno GEO (mantem Google, Bing, Apple, OpenAI/GPTBot/OAI-SearchBot, ClaudeBot, PerplexityBot, Meta AI e robots.txt/llms.txt liberados)
+    RewriteCond %{ENV:REDIRECT_STATUS} ^$
+    RewriteCond %{REQUEST_URI} !^/(?:robots\.txt|llms\.txt)$ [NC]
+    RewriteCond %{HTTP_USER_AGENT} (Reflectionbot|bissa-nemesiis|SiteChecker|Bytespider|SemrushBot|AhrefsBot|MJ12bot|DotBot|BLEXBot|DataForSeoBot|YandexBot|CCBot|PetalBot|Sogou|Barkrowler|AwarioBot|ImagesiftBot) [NC]
+    RewriteRule ^ - [F,L]
+
+    # Valid archive bounds are checked in PHP before querying products.
+    # END MRHUB BOT & PAGINATION GUARD
+RewriteRule ^(config|includes|logs|storage|design-system|scripts)/ - [F,L]
+
+# --- Force HTTPS and non-www (skip localhost / 127.0.0.1) ---
+RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
 RewriteCond %{HTTPS} off
 RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
-RewriteCond %{HTTP_HOST} ^www\.mrhubcompara\.com$ [NC]
-RewriteRule ^(.*)$ https://mrhubcompara.com/$1 [L,R=301]
+RewriteCond %{HTTP_HOST} ^www\.(finds\.)?mrhubcompara\.com$ [NC]
+RewriteRule ^(.*)$ https://%1mrhubcompara.com/$1 [L,R=301]
 
 # --- Compression and cache (Core Web Vitals) ---
 <IfModule mod_deflate.c>
@@ -36,6 +47,7 @@ RewriteRule ^(.*)$ https://mrhubcompara.com/$1 [L,R=301]
 <IfModule mod_expires.c>
   ExpiresActive On
   ExpiresByType text/css "access plus 7 days"
+  ExpiresByType text/javascript "access plus 7 days"
   ExpiresByType application/javascript "access plus 7 days"
   ExpiresByType image/jpeg "access plus 30 days"
   ExpiresByType image/png "access plus 30 days"
@@ -47,9 +59,17 @@ RewriteRule ^(.*)$ https://mrhubcompara.com/$1 [L,R=301]
   Header set X-Content-Type-Options "nosniff"
   Header set X-Frame-Options "SAMEORIGIN"
   Header set Referrer-Policy "strict-origin-when-cross-origin"
-  # Do not enable HSTS until the whole site is confirmed on HTTPS.
-  # Header set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  <FilesMatch "\.(css|js|png|jpg|jpeg|webp|svg|ico)$">
+    Header set Cache-Control "public, max-age=2592000"
+  </FilesMatch>
 </IfModule>
+
+<FilesMatch "^(robots|llms)\.txt$">
+  ForceType text/plain
+  AddDefaultCharset UTF-8
+</FilesMatch>
 
 # --- Error pages ---
 ErrorDocument 404 /index.php?rota=404
@@ -61,19 +81,24 @@ ErrorDocument 410 /index.php?rota=410
 # Sitemap — physical files written by the cron win when present
 # (RewriteCond !-f). Otherwise sitemap.php serves them dynamically:
 # /sitemap.xml = index, /sitemap-pages|categories|partners.xml,
-# /sitemap-deals-N.xml (max 5,000 URLs per file).
-RewriteCond %{REQUEST_FILENAME} !-f
+# /sitemap-deals-N.xml (max 50,000 URLs per file).
 RewriteRule ^sitemap\.xml$ sitemap.php?file=index [L,QSA]
-RewriteCond %{REQUEST_FILENAME} !-f
 RewriteRule ^sitemap-(pages|categories|partners|deals-[0-9]+)\.xml$ sitemap.php?file=$1 [L,QSA]
 
+RewriteRule ^page/([0-9]+)/?$ index.php?rota=home&pagina=$1 [L,QSA]
+
+RewriteRule ^sitemaps/([a-z0-9-]+)/(sitemap-[a-z0-9-]+\.xml)$ sitemap.php?release=$1&file=$2 [L]
+
 # Category pagination: /category/{slug}/page/2
-RewriteRule ^category/([a-z0-9-]+)/page/([0-9]+)/?$ index.php?rota=categoria&slug=$1&pagina=$2 [L,QSA]
+RewriteRule ^category/([a-z0-9-]+)/page/([0-9]+)/?$ index.php?rota=category&slug=$1&pagina=$2 [L,QSA]
 
 # Category: /category/{slug}
-RewriteRule ^category/([a-z0-9-]+)/?$ index.php?rota=categoria&slug=$1 [L,QSA]
+RewriteRule ^category/([a-z0-9-]+)/?$ index.php?rota=category&slug=$1 [L,QSA]
 
-# Deal: /deal/{slug}
+# Product (canonical SEO route): /produto/{slug}
+RewriteRule ^produto/([a-z0-9-]+)/?$ index.php?rota=produto&slug=$1 [L,QSA]
+
+# Legacy Deal route (301 redirected to /produto/{slug} in index.php)
 RewriteRule ^deal/([a-z0-9-]+)/?$ index.php?rota=deal&slug=$1 [L,QSA]
 
 # Partner: /partner/{slug}

@@ -62,8 +62,8 @@ function parseFeedPrice(mixed $raw): ?float
     if (!is_string($raw)) {
         return null;
     }
-    if (preg_match('/([0-9]+(?:[.,][0-9]{2})?)/', str_replace(',', '', $raw), $m)) {
-        return (float) $m[1];
+    if (preg_match('/([0-9]+(?:\.[0-9]+)?)/', str_replace(',', '', $raw), $m)) {
+        return round((float) $m[1], 2);
     }
     return null;
 }

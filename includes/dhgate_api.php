@@ -115,6 +115,26 @@ function dhgateTokenCacheWrite(array $tokens): void
 }
 
 /**
+ * Build the OAuth 2.0 authorization URL so the operator can authorize
+ * the app in a browser and obtain the initial authorization code.
+ */
+function dhgateOAuthAuthorizeUrl(string $redirectUri = '', string $state = ''): string
+{
+    $params = [
+        'response_type' => 'code',
+        'client_id'     => DHGATE_APP_KEY,
+        'scope'         => 'basic',
+    ];
+    if ($redirectUri !== '') {
+        $params['redirect_uri'] = $redirectUri;
+    }
+    if ($state !== '') {
+        $params['state'] = $state;
+    }
+    return DHGATE_AUTHORIZE_URL . '?' . http_build_query($params);
+}
+
+/**
  * Return a valid access token, refreshing via OAuth when needed.
  * Preference order: cached token (not expired) > DHGATE_ACCESS_TOKEN
  * from config > refresh-token grant (result is cached, including
@@ -122,14 +142,15 @@ function dhgateTokenCacheWrite(array $tokens): void
  *
  * @throws RuntimeException on missing credentials / OAuth errors
  */
-function dhgateAccessToken(): string
+function dhgateAccessToken(bool $forceRefresh = false): string
 {
     $cache = dhgateTokenCacheRead();
-    if (!empty($cache['access_token'])
+    if (!$forceRefresh
+        && !empty($cache['access_token'])
         && (int) ($cache['expires_at'] ?? 0) > time() + 60) {
         return (string) $cache['access_token'];
     }
-    if ((string) DHGATE_ACCESS_TOKEN !== '' && empty($cache['access_token'])) {
+    if (!$forceRefresh && (string) DHGATE_ACCESS_TOKEN !== '' && empty($cache['access_token'])) {
         return (string) DHGATE_ACCESS_TOKEN;
     }
 
@@ -190,11 +211,13 @@ function dhgateAccessToken(): string
 
 /**
  * Call one DHgate Open Platform method through the router.
+ * Automatically refreshes and retries once on error 40 (expired token)
+ * when a refresh token is configured.
  * Returns the decoded response array.
  *
  * @throws RuntimeException on HTTP / router errors (code+message)
  */
-function dhgateApiCall(string $method, string $version, array $params): array
+function dhgateApiCall(string $method, string $version, array $params, bool $allowRetry = true): array
 {
     $query = array_merge($params, [
         'method'       => $method,
@@ -237,8 +260,14 @@ function dhgateApiCall(string $method, string $version, array $params): array
     }
     if ($statusCode === '' && isset($data['code']) && (string) $data['code'] !== '0'
         && (string) $data['code'] !== '00000000') {
+        $errCode = (string) $data['code'];
+        if ($allowRetry && $errCode === '40'
+            && DHGATE_REFRESH_TOKEN !== '' && DHGATE_REFRESH_TOKEN !== 'YOUR_DHGATE_REFRESH_TOKEN_HERE') {
+            dhgateAccessToken(true);
+            return dhgateApiCall($method, $version, $params, false);
+        }
         throw new RuntimeException(
-            'DHgate API error ' . (string) $data['code'] . ': '
+            'DHgate API error ' . $errCode . ': '
             . (string) ($data['message'] ?? 'unknown')
             . ' (23 = invalid App Key, 40 = expired access token).'
         );
@@ -247,6 +276,88 @@ function dhgateApiCall(string $method, string $version, array $params): array
         throw new RuntimeException('DHgate API HTTP ' . $httpCode . '.');
     }
     return $data;
+}
+
+/**
+ * Probe live connectivity to DHgate endpoints (DOP router, OAuth token
+ * endpoint, and public storefront) without requiring real credentials.
+ *
+ * @return array<string, array{url:string, http_code:int, reachable:bool, detail:string}>
+ */
+function dhgateProbeConnectivity(): array
+{
+    $results = [];
+
+    // 1. Open Platform router
+    $routerUrl = rtrim((string) DHGATE_API_BASE_URL, '/') . '/dop/router?' . http_build_query([
+        'method'    => (string) DHGATE_ITEM_LIST_METHOD,
+        'v'         => (string) DHGATE_ITEM_LIST_VERSION,
+        'timestamp' => (string) (int) round(microtime(true) * 1000),
+        'pages'     => 1,
+        'pageSize'  => 1,
+    ]);
+    $ch = curl_init($routerUrl);
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 10,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_USERAGENT      => 'MrHubCompara/1.0 (+https://mrhubcompara.com)',
+    ]);
+    $body = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    $json = is_string($body) ? json_decode($body, true) : null;
+    $results['dop_router'] = [
+        'url'       => rtrim((string) DHGATE_API_BASE_URL, '/') . '/dop/router',
+        'http_code' => $code,
+        'reachable' => $err === '' && $code === 200 && is_array($json),
+        'detail'    => $err !== '' ? $err : (is_array($json) ? ('JSON code=' . ($json['code'] ?? $json['status']['code'] ?? '?')) : 'non-JSON HTTP ' . $code),
+    ];
+
+    // 2. OAuth token endpoint
+    $ch = curl_init((string) DHGATE_TOKEN_URL);
+    curl_setopt_array($ch, [
+        CURLOPT_POST           => true,
+        CURLOPT_POSTFIELDS     => http_build_query(['grant_type' => 'refresh_token', 'client_id' => 'probe', 'client_secret' => 'probe', 'refresh_token' => 'probe']),
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 10,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_USERAGENT      => 'MrHubCompara/1.0 (+https://mrhubcompara.com)',
+    ]);
+    $body = curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    $json = is_string($body) ? json_decode($body, true) : null;
+    $results['oauth_token'] = [
+        'url'       => (string) DHGATE_TOKEN_URL,
+        'http_code' => $code,
+        'reachable' => $err === '' && is_array($json),
+        'detail'    => $err !== '' ? $err : (is_array($json) ? ('JSON error=' . ($json['error'] ?? 'none')) : 'non-JSON HTTP ' . $code),
+    ];
+
+    // 3. Public storefront (shows whether direct HTML scraping is WAF-blocked)
+    $ch = curl_init('https://www.dhgate.com/');
+    curl_setopt_array($ch, [
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_TIMEOUT        => 10,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_NOBODY         => true,
+        CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+    ]);
+    curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    $results['storefront_scrape'] = [
+        'url'       => 'https://www.dhgate.com/',
+        'http_code' => $code,
+        'reachable' => $err === '' && $code >= 200 && $code < 400,
+        'detail'    => $err !== '' ? $err : ($code === 403 ? 'HTTP 403 (Akamai EdgeSuite blocks plain cURL scraping; use DOP API or exported feed)' : 'HTTP ' . $code),
+    ];
+
+    return $results;
 }
 
 /**
@@ -314,29 +425,57 @@ function fetchDhgateItems(string $keywords, string $dispCategoryId, int $maxRows
     return $seen;
 }
 
-/** Absolute image URL from a row's imgUrl (path or full URL). */
+/** Absolute image URL from a row's imgUrl (path, protocol-relative, or full URL). */
 function dhgateImageUrl(string $imgUrl): string
 {
     $imgUrl = trim($imgUrl);
-    if ($imgUrl === '' || preg_match('#^https?://#i', $imgUrl)) {
+    if ($imgUrl === '') {
+        return '';
+    }
+    if (str_starts_with($imgUrl, '//')) {
+        return 'https:' . $imgUrl;
+    }
+    if (preg_match('#^https?://#i', $imgUrl)) {
         return $imgUrl;
     }
-    // Relative DHgate image path — prefix is configurable because
-    // the public docs do not state the image CDN host.
+    // Relative DHgate image path — prefix is configurable.
     return rtrim((string) DHGATE_IMAGE_BASE_URL, '/') . '/' . ltrim($imgUrl, '/');
 }
 
 /**
- * Canonical product URL. Prefers a URL supplied by the API
- * (dhgateProductUrl from item.get); otherwise builds the public
- * pattern https://www.dhgate.com/product/{slug}/{itemCode}.html
+ * Normalize any DHgate product URL (pt.dhgate.com, m.dhgate.com, www.dhgate.com,
+ * with tracking/session query params) to its canonical www.dhgate.com URL:
+ *   https://www.dhgate.com/product/{slug}/{itemCode}.html
+ */
+function dhgateCanonicalProductUrl(string $url): string
+{
+    $url = trim($url);
+    if ($url === '') {
+        return '';
+    }
+    $parts = parse_url($url);
+    if (!is_array($parts)) {
+        return $url;
+    }
+    $host = strtolower((string) ($parts['host'] ?? ''));
+    $path = (string) ($parts['path'] ?? '');
+    if (str_ends_with($host, 'dhgate.com') && preg_match('#^(/product/[^?\#]+\.html)#i', $path, $m)) {
+        return 'https://www.dhgate.com' . $m[1];
+    }
+    return $url;
+}
+
+/**
+ * Canonical product URL. Prefers a URL supplied by the API/scraper
+ * (normalised to https://www.dhgate.com/product/{slug}/{itemCode}.html);
+ * otherwise builds https://www.dhgate.com/product/{slug}/{itemCode}.html.
  */
 function dhgateProductUrl(array $row): string
 {
     foreach (['dhgateProductUrl', 'productUrl', 'url', 'link'] as $field) {
         $url = trim((string) ($row[$field] ?? ''));
         if (preg_match('#^https?://#i', $url)) {
-            return $url;
+            return dhgateCanonicalProductUrl($url);
         }
     }
     $itemCode = trim((string) ($row['itemCode'] ?? ''));
@@ -349,45 +488,66 @@ function dhgateProductUrl(array $row): string
  * (the "View deal" button uses it verbatim).
  *
  * Preference order:
- * 1. A tracking URL already present in the API row (dashboard
- *    [Get Link] / feed style fields) — always wins.
- * 2. DHGATE_LINK_TEMPLATE from config, with {url}, {affiliate_id}
- *    and {item_code} placeholders — set this once the exact
- *    format is confirmed against a dashboard-generated link.
- * 3. Fallback: product URL + ?{DHGATE_TRACKING_PARAM}={affiliate_id}.
- *    TO CONFIRM: the parameter name is not in the public docs.
+ * 1. A tracking URL already present in the API/feed row — always wins.
+ * 2. DHGATE_LINK_TEMPLATE from config, supporting {url} (urlencoded),
+ *    {clean_url} (canonical URL), {affiliate_id}, {affiliate_source},
+ *    {link_token}, {item_code} and {subid}.
+ * 3. DHgate native yfaf tracking format when DHGATE_AFFILIATE_ID and
+ *    DHGATE_AFFILIATE_SOURCE / DHGATE_AFFILIATE_LINK_TOKEN are set:
+ *    {clean_url}?f=bm%7Caff%7Cyfaf%7C{affiliate_id}%7C{affiliate_source}%7C{link_token}%7C
+ * 4. Fallback: clean URL + ?{DHGATE_TRACKING_PARAM}={affiliate_id}.
  *
  * $overrides exists for tools/test_dhgate_map.php (no credentials).
  */
 function buildDhgateAffiliateLink(array $row, string $productUrl, array $overrides = []): string
 {
-    foreach (['trackingUrl', 'affiliateUrl', 'promotionUrl', 'deepLink', 'clickUrl'] as $field) {
+    foreach (['trackingUrl', 'affiliateUrl', 'affiliate_url', 'affiliate_link', 'promotionUrl', 'deepLink', 'clickUrl'] as $field) {
         $url = trim((string) ($row[$field] ?? ''));
         if (preg_match('#^https?://#i', $url)) {
             return $url;
         }
     }
 
+    $cleanUrl = dhgateCanonicalProductUrl($productUrl);
     $affiliateId = (string) ($overrides['affiliate_id'] ?? DHGATE_AFFILIATE_ID);
+    $affiliateSource = (string) ($overrides['affiliate_source'] ?? (defined('DHGATE_AFFILIATE_SOURCE') ? DHGATE_AFFILIATE_SOURCE : ''));
+    $linkToken = (string) ($overrides['link_token'] ?? (defined('DHGATE_AFFILIATE_LINK_TOKEN') ? DHGATE_AFFILIATE_LINK_TOKEN : ''));
     $template = (string) ($overrides['link_template'] ?? DHGATE_LINK_TEMPLATE);
+    $subId = (string) ($overrides['subid'] ?? 'mrhub');
+    $itemCode = (string) ($row['itemCode'] ?? $row['item_code'] ?? $row['id'] ?? '');
+
     if ($template !== '') {
         return str_replace(
-            ['{url}', '{affiliate_id}', '{item_code}'],
-            [rawurlencode($productUrl), rawurlencode($affiliateId),
-             rawurlencode((string) ($row['itemCode'] ?? ''))],
+            ['{url}', '{clean_url}', '{affiliate_id}', '{affiliate_source}', '{link_token}', '{item_code}', '{subid}'],
+            [
+                rawurlencode($cleanUrl),
+                $cleanUrl,
+                rawurlencode($affiliateId),
+                rawurlencode($affiliateSource),
+                rawurlencode($linkToken),
+                rawurlencode($itemCode),
+                rawurlencode($subId),
+            ],
             $template
         );
     }
 
-    $param = (string) ($overrides['tracking_param'] ?? DHGATE_TRACKING_PARAM);
-    if ($affiliateId === '' || $affiliateId === 'YOUR_DHGATE_AFFILIATE_ID_HERE' || $param === '') {
-        // No affiliate ID configured yet: store the clean product
-        // URL rather than a broken tracking link. The sync logs a
-        // warning in this state (sales would not be attributed).
-        return $productUrl;
+    if ($affiliateId === '' || $affiliateId === 'YOUR_DHGATE_AFFILIATE_ID_HERE') {
+        return $cleanUrl;
     }
-    $sep = str_contains($productUrl, '?') ? '&' : '?';
-    return $productUrl . $sep . rawurlencode($param) . '=' . rawurlencode($affiliateId);
+
+    if ($affiliateSource !== '' || $linkToken !== '') {
+        $fValue = 'bm|aff|yfaf|' . $affiliateId . '|' . $affiliateSource . '|' . $linkToken . '|';
+        $sep = str_contains($cleanUrl, '?') ? '&' : '?';
+        return $cleanUrl . $sep . 'f=' . rawurlencode($fValue);
+    }
+
+    $param = (string) ($overrides['tracking_param'] ?? DHGATE_TRACKING_PARAM);
+    if ($param === '') {
+        return $cleanUrl;
+    }
+    $sep = str_contains($cleanUrl, '?') ? '&' : '?';
+    return $cleanUrl . $sep . rawurlencode($param) . '=' . rawurlencode($affiliateId);
 }
 
 /**
@@ -411,9 +571,9 @@ function buildDhgateAffiliateLink(array $row, string $productUrl, array $overrid
  */
 function mapDhgateItem(array $row, array $categoryIds, array $overrides = []): array
 {
-    $itemCode = trim((string) ($row['itemCode'] ?? $row['id'] ?? ''));
-    $title = cleanTitle((string) ($row['itemName'] ?? $row['title'] ?? ''));
-    $image = dhgateImageUrl((string) ($row['imgUrl'] ?? $row['image_link'] ?? ''));
+    $itemCode = trim((string) ($row['itemCode'] ?? $row['item_code'] ?? $row['product_id'] ?? $row['id'] ?? ''));
+    $title = cleanTitle((string) ($row['itemName'] ?? $row['item_name'] ?? $row['title'] ?? $row['name'] ?? ''));
+    $image = dhgateImageUrl((string) ($row['imgUrl'] ?? $row['img_url'] ?? $row['image_link'] ?? $row['image_url'] ?? $row['image'] ?? ''));
     if ($itemCode === '' || $title === '' || $image === '') {
         return ['ok' => false, 'reason' => 'missing itemCode/itemName/imgUrl'];
     }
@@ -421,8 +581,8 @@ function mapDhgateItem(array $row, array $categoryIds, array $overrides = []): a
         return ['ok' => false, 'reason' => 'blacklisted (counterfeit/replica keywords)'];
     }
 
-    $dealPrice = parseFeedPrice($row['dealMinBuyerPrice'] ?? null);
-    $listPrice = parseFeedPrice($row['minBuyerPrice'] ?? null);
+    $dealPrice = parseFeedPrice($row['dealMinBuyerPrice'] ?? $row['sale_price'] ?? $row['salePrice'] ?? null);
+    $listPrice = parseFeedPrice($row['minBuyerPrice'] ?? $row['original_price'] ?? $row['originalPrice'] ?? $row['price'] ?? null);
     $price = $dealPrice ?? $listPrice;
     $original = ($dealPrice !== null && $listPrice !== null && $listPrice > $dealPrice)
         ? $listPrice : null;
@@ -435,18 +595,36 @@ function mapDhgateItem(array $row, array $categoryIds, array $overrides = []): a
         return ['ok' => false, 'reason' => 'discount ' . $discount . '% exceeds max ' . MAX_DISCOUNT_PCT . '% (unrealistic)'];
     }
 
-    $categorySlug = mapFeedCategory('', '', $title);
+    $categorySlug = mapFeedCategory(
+        (string) ($row['category'] ?? $row['google_product_category'] ?? ''),
+        (string) ($row['product_type'] ?? ''),
+        $title
+    );
     $categoryId = $categoryIds[$categorySlug] ?? $categoryIds['electronics'] ?? null;
     if ($categoryId === null) {
         return ['ok' => false, 'reason' => 'unknown category "' . $categorySlug . '"'];
     }
 
+    // Ensure dhgateProductUrl() can find itemCode even for feed/CSV rows.
+    if (!isset($row['itemCode']) && $itemCode !== '') {
+        $row['itemCode'] = $itemCode;
+    }
+    if (!isset($row['itemName']) && $title !== '') {
+        $row['itemName'] = $title;
+    }
     $productUrl = dhgateProductUrl($row);
     $affiliateLink = buildDhgateAffiliateLink($row, $productUrl, $overrides);
 
+    $rating = null;
+    if (isset($row['rating']) && is_numeric($row['rating'])) {
+        $rating = max(0.0, min(5.0, (float) $row['rating']));
+    }
     $sales = null;
-    if (isset($row['confirmQty']) && is_numeric($row['confirmQty'])) {
-        $sales = max(0, (int) $row['confirmQty']);
+    foreach (['confirmQty', 'sales', 'orders'] as $salesField) {
+        if (isset($row[$salesField]) && is_numeric($row[$salesField])) {
+            $sales = max(0, (int) $row[$salesField]);
+            break;
+        }
     }
 
     $specs = [
@@ -464,15 +642,18 @@ function mapDhgateItem(array $row, array $categoryIds, array $overrides = []): a
         ],
     ];
 
+    $brand = mb_substr(trim((string) ($row['brand'] ?? '')), 0, 150) ?: null;
+    $description = mb_substr(trim((string) ($row['description'] ?? '')), 0, 2000) ?: null;
+
     $seoInput = [
         'title' => $title,
         'price_usd' => $price,
         'discount_pct' => $discount,
-        'brand' => null,
+        'brand' => $brand,
         'partner_name' => 'DHgate',
         'category_name' => humanizeSlug($categorySlug),
         'category_slug' => $categorySlug,
-        'description' => null,
+        'description' => $description,
         'specs' => $specs,
     ];
     $seo = buildDealSeo($seoInput);
@@ -486,14 +667,14 @@ function mapDhgateItem(array $row, array $categoryIds, array $overrides = []): a
         'price_usd'          => $price,
         'original_price_usd' => $original,
         'discount_pct'       => $discount,
-        'brand'              => null,
+        'brand'              => $brand,
         'image_url'          => mb_substr($image, 0, 500),
         'affiliate_link'     => mb_substr($affiliateLink, 0, 1000),
         'product_url'        => mb_substr($productUrl, 0, 1000),
         'availability'       => 'in_stock',
-        'rating'             => null,
+        'rating'             => $rating,
         'sales'              => $sales,
-        'description'        => null,
+        'description'        => $description,
         'specs'              => $specs,
         'clean_title'        => $seo['clean_title'],
         'h1'                 => $seo['h1'],

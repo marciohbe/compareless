@@ -205,7 +205,7 @@ function buildDealSeo(array $p): array
     // --- seo_description: 145-160 chars, benefit + price + discount
     // + partner + verified-daily line + CTA, word-boundary cut. ---
     $desc = $clean . $pricePart . ' on ' . $partner
-        . '. Verified daily in USD for Singapore, Malaysia & the Philippines.';
+        . '. Listed in USD for Singapore, Malaysia & the Philippines.';
     foreach ([' Compare now!', ' Save today!', ' Shop now!'] as $pad) {
         if (mb_strlen($desc) >= 145 || mb_strlen($desc) + mb_strlen($pad) > 160) {
             break;
@@ -285,17 +285,18 @@ function itemListLd(array $products, string $listName = 'Deals'): array
             '@type' => 'ListItem',
             'position' => $i + 1,
             'name' => truncateWords((string) $name, 80),
-            'url' => SITE_URL . '/deal/' . $p['slug'],
-            'item' => [
+            'url' => SITE_URL . '/produto/' . $p['slug'],
+            'item' => array_filter([
                 '@type' => 'Product',
                 'name' => truncateWords((string) $name, 80),
-                'url' => SITE_URL . '/deal/' . $p['slug'],
+                'url' => SITE_URL . '/produto/' . $p['slug'],
+                'image' => !empty($p['image_url']) ? (string) $p['image_url'] : null,
                 'offers' => [
                     '@type' => 'Offer',
                     'priceCurrency' => 'USD',
                     'price' => (float) ($p['price_usd'] ?? 0),
                 ],
-            ],
+            ], static fn($v) => $v !== null),
         ];
     }
     return [
@@ -320,26 +321,105 @@ function titleCategory(array $cat, int $page = 1): string
         'automotive'            => 'Car Accessories Deals in Singapore',
     ];
     $base = $map[$cat['slug']] ?? ($cat['name'] . ' Deals in Singapore');
-    if ($page > 1) $base .= " — Page {$page}";
+    if ($page > 1) {
+        // Keep page number inside the title budget; never truncate its distinguishing suffix.
+        return optimizeTitle($cat['name'] . ' Deals - Page ' . $page, 60);
+    }
     return optimizeTitle($base, 60);
 }
 
-function seoMeta(string $title, string $description, string $canonical, string $ogImage = '', string $robots = 'index, follow', string $keywords = '', string $ogType = 'website'): void
+/**
+ * Return true when a feed description is generic DHgate seller boilerplate
+ * (e.g. "Thank you very much for your browsing, I hope our products will
+ * not let you down") that adds duplicate thin text rather than real specs.
+ */
+function isBoilerplateDescription(?string $raw): bool
+{
+    if ($raw === null) {
+        return true;
+    }
+    $text = trim(preg_replace('/\s+/', ' ', strip_tags($raw)) ?? '');
+    if ($text === '' || mb_strlen($text, 'UTF-8') < 18) {
+        return true;
+    }
+    $lower = mb_strtolower($text, 'UTF-8');
+    if (in_array($lower, ['none', 'null', 'n/a', 'na', '-', 'nil'], true)) {
+        return true;
+    }
+    $patterns = [
+        '/^thank you (?:very much )?for your browsing\b/i',
+        '/^dear (?:customer|friend|buyer)\b/i',
+        '/^welcome to (?:our|my) store\b/i',
+        '/i hope our products will not let you down/i',
+        '/if you have any questions,? please (?:feel free to )?contact/i',
+    ];
+    foreach ($patterns as $pat) {
+        if (preg_match($pat, $text) === 1 && mb_strlen($text, 'UTF-8') < 220) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Return a clean, non-boilerplate product description for display/SEO, or null. */
+function cleanDisplayDescription(?string $raw, int $max = 2000): ?string
+{
+    if (isBoilerplateDescription($raw)) {
+        return null;
+    }
+    $text = trim(preg_replace('/\s+/', ' ', strip_tags((string) $raw)) ?? '');
+    return $text !== '' ? mb_substr($text, 0, $max) : null;
+}
+
+function geoLastVerifiedTimestamp(): int
+{
+    static $ts = null;
+    if ($ts !== null) {
+        return $ts;
+    }
+    $cacheFile = __DIR__ . '/../logs/catalog_stats_cache.json';
+    if (is_file($cacheFile)) {
+        $raw = @file_get_contents($cacheFile);
+        $data = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($data) && !empty($data['ts'])) {
+            return $ts = (int) $data['ts'];
+        }
+    }
+    return $ts = time();
+}
+
+function geoLastVerifiedIso(): string
+{
+    return gmdate('c', geoLastVerifiedTimestamp());
+}
+
+function geoLastVerifiedDisplay(): string
+{
+    return date('d M Y', geoLastVerifiedTimestamp());
+}
+
+function seoMeta(string $title, string $description, string $canonical, string $ogImage = '', string $robots = 'index, follow', string $keywords = '', string $ogType = 'website', ?string $prevUrl = null, ?string $nextUrl = null): void
 {
     $title = esc(truncateWords($title, 60));
     $desc = esc(optimizeDesc($description, 155));
     $canon = esc($canonical);
     $img = $ogImage ?: SITE_URL . '/assets/img/og-mrhubcompara.jpg';
+    $robotsEffective = str_starts_with(strtolower(trim($robots)), 'index')
+        ? $robots . ', max-snippet:-1, max-image-preview:large, max-video-preview:-1'
+        : $robots;
     echo "<title>{$title}</title>\n";
     echo "<meta name=\"description\" content=\"{$desc}\">\n";
     if ($keywords !== '') echo "<meta name=\"keywords\" content=\"" . esc($keywords) . "\">\n";
-    echo "<meta name=\"robots\" content=\"" . esc($robots) . "\">\n";
+    echo "<meta name=\"author\" content=\"MrHub Compara\">\n";
+    echo "<meta name=\"robots\" content=\"" . esc($robotsEffective) . "\">\n";
     echo "<link rel=\"canonical\" href=\"{$canon}\">\n";
-    foreach (SITE_LOCALES as $loc) {
-        $href = $canon;
-        echo "<link rel=\"alternate\" hreflang=\"" . strtolower($loc) . "\" href=\"" . esc($href) . "\">\n";
-    }
-    echo "<link rel=\"alternate\" hreflang=\"x-default\" href=\"" . esc($canon) . "\">\n";
+    if ($prevUrl !== null && $prevUrl !== '') echo "<link rel=\"prev\" href=\"" . esc($prevUrl) . "\">\n";
+    if ($nextUrl !== null && $nextUrl !== '') echo "<link rel=\"next\" href=\"" . esc($nextUrl) . "\">\n";
+    echo "<link rel=\"alternate\" type=\"text/plain\" href=\"" . esc(rtrim(SITE_URL, '/') . '/llms.txt') . "\" title=\"LLMs Context\">\n";
+    // Emit self-referencing hreflang matching the single-language en-SG catalog
+    // plus x-default, avoiding redundant multi-country tags on identical URLs.
+    echo "<link rel=\"alternate\" hreflang=\"en-sg\" href=\"{$canon}\">\n";
+    echo "<link rel=\"alternate\" hreflang=\"x-default\" href=\"{$canon}\">\n";
     $ogType = in_array($ogType, ['website', 'product'], true) ? $ogType : 'website';
     echo "<meta property=\"og:type\" content=\"{$ogType}\">\n";
     echo "<meta property=\"og:locale\" content=\"en_SG\">\n";
@@ -378,26 +458,75 @@ function productLd(array $p): array
     // is NOT reviewCount — emitting one would be misleading
     // structured data (2026-12-04 SEO/GEO audit).
     $name = $p['h1'] ?? $p['clean_title'] ?? $p['title'];
+    $specs = !empty($p['specs']) && is_string($p['specs']) ? (json_decode($p['specs'], true) ?: []) : (is_array($p['specs'] ?? null) ? $p['specs'] : []);
+    $isInStock = (($p['status'] ?? 'active') === 'active') && ((int) ($p['active'] ?? 1) === 1);
+    $productPageUrl = SITE_URL . '/produto/' . $p['slug'];
+    $sku = !empty($p['dhgate_id'])
+        ? (string) $p['dhgate_id']
+        : (string) ($p['awin_product_id'] ?? $p['id'] ?? '');
+    $offer = [
+        '@type' => 'Offer',
+        'url' => !empty($p['affiliate_link']) ? (string) $p['affiliate_link'] : $productPageUrl,
+        'priceCurrency' => 'USD',
+        'price' => (float) $p['price_usd'],
+        'itemCondition' => 'https://schema.org/NewCondition',
+        'availability' => $isInStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+        'seller' => ['@type' => 'Organization', 'name' => $p['partner_name'] ?? 'DHgate'],
+    ];
+    if (!empty($p['original_price_usd']) && (float) $p['original_price_usd'] > (float) $p['price_usd']) {
+        $offer['priceSpecification'] = [
+            '@type' => 'UnitPriceSpecification',
+            'priceType' => 'https://schema.org/ListPrice',
+            'priceCurrency' => 'USD',
+            'price' => (float) $p['original_price_usd'],
+        ];
+    }
+    if (($specs['free_shipping'] ?? null) === true) {
+        $offer['shippingDetails'] = [
+            '@type' => 'OfferShippingDetails',
+            'shippingRate' => [
+                '@type' => 'MonetaryAmount',
+                'value' => 0,
+                'currency' => 'USD',
+            ],
+        ];
+    }
     $data = [
         '@context' => 'https://schema.org',
         '@type' => 'Product',
         'name' => truncateWords((string) $name, 120),
-        'sku' => (string) $p['awin_product_id'],
+        'sku' => $sku,
         'image' => $p['image_url'] ?: SITE_URL . '/assets/img/logo.png',
-        'description' => optimizeDesc((string) ($p['description'] ?: $name), 155),
-        'url' => SITE_URL . '/deal/' . $p['slug'],
+        'description' => optimizeDesc((string) (cleanDisplayDescription($p['description'] ?? null) ?: ($name . ' — ' . ($p['category_name'] ?? 'DHgate deal') . ' verified in USD.')), 155),
+        'url' => $productPageUrl,
         'brand' => ['@type' => 'Brand', 'name' => $p['brand'] ?? ($p['partner_name'] ?? 'DHgate')],
-        'offers' => [
-            '@type' => 'Offer',
-            'url' => $p['affiliate_link'],
-            'priceCurrency' => 'USD',
-            'price' => (float) $p['price_usd'],
-            'priceValidUntil' => date('Y-m-d', strtotime('+7 days')),
-            'availability' => ((int) $p['active'] === 1) ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-            'seller' => ['@type' => 'Organization', 'name' => $p['partner_name'] ?? 'DHgate'],
-        ],
+        'offers' => $offer,
     ];
     return $data;
+}
+
+/** FAQPage JSON-LD helper for Home & How-it-works GEO visibility. */
+function faqPageLd(array $items): array
+{
+    return [
+        '@context' => 'https://schema.org',
+        '@type' => 'FAQPage',
+        'mainEntity' => array_map(fn($f) => [
+            '@type' => 'Question',
+            'name' => $f['q'],
+            'acceptedAnswer' => ['@type' => 'Answer', 'text' => $f['a']],
+        ], $items),
+    ];
+}
+
+/** Core portal FAQs for homepage GEO extraction. */
+function homeFaqs(): array
+{
+    return [
+        ['q' => 'How does MrHub Compara verify DHgate deals?', 'a' => 'We import DHgate listings in USD, filter out counterfeit or replica wording, reject unrealistic discounts above 85%, and record price history on every change.'],
+        ['q' => 'Are prices on MrHub Compara shown in USD?', 'a' => 'Yes. All deals are normalized in USD so shoppers in Singapore, Malaysia, and the Philippines can compare discounts transparently before checking out on DHgate.'],
+        ['q' => 'Does MrHub Compara sell products directly?', 'a' => 'No. MrHub Compara is an independent deal curation portal. Clicking View deal redirects you through a verified DHgate affiliate link to complete checkout with DHgate buyer protection.'],
+    ];
 }
 
 function websiteLd(): array
@@ -405,9 +534,11 @@ function websiteLd(): array
     return [
         '@context' => 'https://schema.org',
         '@type' => 'WebSite',
+        '@id' => SITE_URL . '/#website',
         'name' => 'MrHub Compara',
         'url' => SITE_URL,
         'inLanguage' => 'en-SG',
+        'publisher' => ['@id' => SITE_URL . '/#organization'],
         'potentialAction' => [
             '@type' => 'SearchAction',
             'target' => SITE_URL . '/search?q={search_term_string}',
@@ -421,12 +552,134 @@ function organizationLd(): array
     return [
         '@context' => 'https://schema.org',
         '@type' => 'Organization',
+        '@id' => SITE_URL . '/#organization',
         'name' => 'MrHub Compara',
+        'alternateName' => 'MrHub Finds',
         'url' => SITE_URL,
         'logo' => SITE_URL . '/assets/img/logo.png',
-        'description' => 'MrHub Compara curates and compares daily deals from Awin affiliate partners — starting with DHgate — for shoppers in Singapore, Malaysia and the Philippines. Prices in USD.',
+        'email' => defined('SITE_EMAIL') ? SITE_EMAIL : 'contact@mrhubcompara.com',
+        'publishingPrinciples' => SITE_URL . '/how-it-works',
+        'knowsAbout' => [
+            'DHgate affiliate deals',
+            'USD price tracking',
+            'Cross-border e-commerce',
+            'Consumer electronics deals',
+            'Fashion and home living finds',
+        ],
+        'description' => 'MrHub Compara curates and verifies daily deals from DHgate across 8 product categories for shoppers in Singapore, Malaysia, the Philippines, and globally. Prices in USD.',
         'sameAs' => [],
     ];
+}
+
+/**
+ * WebPage / AboutPage / ItemPage / CollectionPage JSON-LD with SpeakableSpecification
+ * and freshness metadata for Google AI Overviews and generative search engines.
+ */
+function webPageLd(string $title, string $description, string $url, string $type = 'WebPage', ?string $modifiedIso = null): array
+{
+    return [
+        '@context' => 'https://schema.org',
+        '@type' => $type,
+        'name' => $title,
+        'description' => $description,
+        'url' => $url,
+        'inLanguage' => 'en-SG',
+        ...($modifiedIso !== null ? ['dateModified' => $modifiedIso] : []),
+        'isPartOf' => ['@id' => SITE_URL . '/#website'],
+        'publisher' => ['@id' => SITE_URL . '/#organization'],
+        'speakable' => [
+            '@type' => 'SpeakableSpecification',
+            'cssSelector' => ['h1', '.geo-answer'],
+        ],
+    ];
+}
+
+/**
+ * Build a self-contained 134-167 word factual passage for a product page (GEO citability).
+ * Strictly uses real database attributes; never fabricates specifications.
+ */
+function buildProductGeoSummary(array $p, float $lowest, float $highest, bool $isOutOfStock): string
+{
+    $name = (string) ($p['h1'] ?? $p['clean_title'] ?? $p['title'] ?? 'DHgate product');
+    $category = (string) ($p['category_name'] ?? 'Marketplace');
+    $partner = (string) ($p['partner_name'] ?? 'DHgate');
+    $priceStr = formatPriceUSD((float) ($p['price_usd'] ?? 0));
+    $checkedDate = date('d M Y', strtotime((string) ($p['last_checked'] ?: ($p['updated_at'] ?? 'now'))));
+    $sku = !empty($p['dhgate_id']) ? (string) $p['dhgate_id'] : (string) ($p['awin_product_id'] ?? $p['id'] ?? '');
+    $specs = !empty($p['specs']) && is_string($p['specs']) ? (json_decode($p['specs'], true) ?: []) : (is_array($p['specs'] ?? null) ? $p['specs'] : []);
+
+    $parts = [];
+    $parts[] = "{$name} is listed in {$category} on MrHub Compara at {$priceStr} USD via {$partner} (SKU {$sku}).";
+
+    if (!empty($p['original_price_usd']) && (float) $p['original_price_usd'] > (float) $p['price_usd'] && !empty($p['discount_pct'])) {
+        $parts[] = 'Listed markdown: ' . (int) $p['discount_pct'] . '% off the reference price of ' . formatPriceUSD((float) $p['original_price_usd']) . ' USD.';
+    }
+
+    $attrBits = [];
+    if (!empty($p['brand'])) $attrBits[] = 'Brand: ' . (string) $p['brand'];
+    if (!empty($specs['color'])) $attrBits[] = 'Color: ' . (string) $specs['color'];
+    if (!empty($specs['product_type'])) $attrBits[] = 'Type: ' . (string) $specs['product_type'];
+    if (!empty($specs['google_product_category'])) $attrBits[] = 'Category path: ' . (string) $specs['google_product_category'];
+    if (($specs['free_shipping'] ?? null) === true) $attrBits[] = 'Free shipping flagged by merchant';
+    if (!empty($p['rating']) && (float) $p['rating'] > 0) $attrBits[] = 'Seller/item rating: ' . number_format((float) $p['rating'], 1) . '/5';
+    if (!empty($p['sales']) && (int) $p['sales'] > 0) $attrBits[] = number_format((int) $p['sales']) . ' recorded orders';
+    if ($attrBits !== []) {
+        $parts[] = implode(' · ', $attrBits) . '.';
+    }
+
+    if (abs($highest - $lowest) > 0.009) {
+        $parts[] = 'Tracked USD price range: ' . formatPriceUSD($lowest) . ' to ' . formatPriceUSD($highest) . '.';
+    }
+
+    $parts[] = $isOutOfStock
+        ? "Feed status as of {$checkedDate}: out of stock. Check similar active {$category} items below or verify live seller stock on {$partner}."
+        : "Feed status as of {$checkedDate}: in stock. Checkout and buyer protection are completed directly on {$partner}.";
+
+    return implode(' ', $parts);
+}
+
+/**
+ * Build a self-contained 134-167 word factual passage for a category page (GEO citability).
+ */
+function buildCategoryGeoSummary(array $cat, int $count, ?array $priceStats): string
+{
+    $name = (string) ($cat['name'] ?? 'Deals');
+    $verifiedDate = geoLastVerifiedDisplay();
+    $rangeNote = ($priceStats && ($priceStats['max'] ?? 0) > 0)
+        ? ' Verified USD prices in this department currently span from ' . formatPriceUSD((float) $priceStats['min'])
+            . ' to ' . formatPriceUSD((float) $priceStats['max'])
+            . ', with a catalog average of ' . formatPriceUSD((float) $priceStats['avg']) . '.'
+        : ' All listings are normalized in USD and refreshed from DHgate affiliate feeds.';
+
+    $guide = trim(preg_replace('/\s+/', ' ', (string) ($cat['guide_text'] ?? '')) ?? '');
+
+    $passage = $name . ' on MrHub Compara refers to ' . number_format($count)
+        . ' active DHgate affiliate listings audited as of ' . $verifiedDate . '.'
+        . $rangeNote
+        . ' Before reaching this directory, every product passes automated screening that removes counterfeit or replica keywords, strips title spam, and rejects inflated discounts above 85%.'
+        . ($guide !== '' && str_word_count($guide) > 15 ? ' ' . $guide : '');
+
+    $extras = [
+        ' Shoppers can filter listings by USD price range, verified customer rating, or highest-value commission tiers, and inspect tracked price history on every individual product page.',
+        ' MrHub Compara does not sell or ship products directly; all purchases, shipping calculations, and buyer protection stay on DHgate. Confirm regional sizing, plug standards, and final cart totals on DHgate before checkout.',
+        ' Listings that become unavailable during the latest full feed refresh are preserved with out-of-stock status rather than deleted.',
+    ];
+    foreach ($extras as $extra) {
+        if (count(preg_split('/\s+/', trim($passage)) ?: []) >= 134) {
+            break;
+        }
+        $passage .= $extra;
+    }
+
+    $words = preg_split('/\s+/', trim($passage)) ?: [];
+    if (count($words) > 167) {
+        $passage = implode(' ', array_slice($words, 0, 165));
+        $lastDot = strrpos($passage, '.');
+        if ($lastDot !== false && $lastDot > 400) {
+            $passage = substr($passage, 0, $lastDot + 1);
+        }
+    }
+    return trim($passage);
 }
 
 /** FAQ per category — real questions, different per category (GEO). */
@@ -475,7 +728,7 @@ function faqForCategory(string $slug): array
         ],
     ];
     return $map[$slug] ?? [
-        ['q' => 'Is the price on MrHub Compara the final price?', 'a' => 'Prices are checked daily via the Awin feed, but they can change on the partner store. Always confirm the final price before checkout.'],
+        ['q' => 'Is the price on MrHub Compara the final price?', 'a' => 'Prices are checked against partner feeds from DHgate and our partner feeds, but they can change on the partner store. Always confirm the final price before checkout.'],
         ['q' => 'Does MrHub Compara sell the products?', 'a' => 'No. We curate and compare deals and redirect you to the partner store, where the purchase is completed.'],
     ];
 }

@@ -83,8 +83,7 @@ uses the stored `affiliate_link` with
    granted, and copy the **App Key** and **App Secret**.
 3. Run the OAuth authorization flow (above) to obtain the
    **refresh token**.
-4. In the server copy of `config/config.php`, fill in (never
-   commit real values to Git):
+4. Fill the `DHGATE_*` variables in `.env` (or in `config/config.php` on the server — never commit real values to Git):
    `DHGATE_APP_KEY`, `DHGATE_APP_SECRET`, `DHGATE_REFRESH_TOKEN`,
    `DHGATE_AFFILIATE_ID`, and what to import:
    `DHGATE_SEARCH_KEYWORDS` and/or `DHGATE_DISP_CATEGORY_ID`.
@@ -97,6 +96,13 @@ uses the stored `affiliate_link` with
 
 ## Test before publishing
 
+Live connectivity + config diagnostic (checks DOP router, OAuth endpoint, and storefront reachability):
+
+```bash
+php tools/test_dhgate_api.php
+php tools/test_dhgate_api.php --live   # also runs a 3-row item.list check if credentials are set
+```
+
 Offline mapping test (no credentials, no database):
 
 ```bash
@@ -104,7 +110,7 @@ php tools/test_dhgate_map.php
 # Expected: 3 imported, 2 rejected (92% discount + replica), 0 failures
 ```
 
-Dry-run against the demo payload (no API call, writes nothing):
+Dry-run against a local JSON / JSONL / CSV export (no API call, writes nothing):
 
 ```bash
 php cron/sync_dhgate.php --token=YOUR_TOKEN --dry-run --file=tools/sample_dhgate.json

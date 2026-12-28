@@ -24,10 +24,75 @@
 declare(strict_types=1);
 
 // ============================================================
+// Optional .env loader (zero external dependencies)
+// ============================================================
+if (!function_exists('loadEnvFile')) {
+    function loadEnvFile(string $path): array
+    {
+        static $cache = null;
+        if ($cache !== null) {
+            return $cache;
+        }
+        $cache = [];
+        if (!is_readable($path)) {
+            return $cache;
+        }
+        $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        if (!is_array($lines)) {
+            return $cache;
+        }
+        foreach ($lines as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            $pos = strpos($trimmed, '=');
+            if ($pos === false) {
+                continue;
+            }
+            $key = trim(substr($trimmed, 0, $pos));
+            $val = trim(substr($trimmed, $pos + 1));
+            if ($key === '') {
+                continue;
+            }
+            if ((str_starts_with($val, '"') && str_ends_with($val, '"'))
+                || (str_starts_with($val, "'") && str_ends_with($val, "'"))) {
+                $val = substr($val, 1, -1);
+            }
+            $cache[$key] = $val;
+        }
+        return $cache;
+    }
+
+    function envVal(string $key, mixed $default = null): mixed
+    {
+        $env = loadEnvFile(__DIR__ . '/../.env');
+        if (array_key_exists($key, $env) && $env[$key] !== '') {
+            return $env[$key];
+        }
+        $sys = getenv($key);
+        if ($sys !== false && $sys !== '') {
+            return $sys;
+        }
+        return $default;
+    }
+
+    function envBool(string $key, bool $default = false): bool
+    {
+        $val = envVal($key, null);
+        if ($val === null) {
+            return $default;
+        }
+        return in_array(strtolower((string) $val), ['1', 'true', 'yes', 'on'], true);
+    }
+}
+
+// ============================================================
 // Environment
 // ============================================================
-define('APP_ENV', 'production'); // 'production' | 'development'
-define('APP_DEBUG', false);      // true only on local development
+$_appEnv = (string) envVal('APP_ENV', 'production');
+define('APP_ENV', $_appEnv); // 'production' | 'development'
+define('APP_DEBUG', envBool('APP_DEBUG', $_appEnv === 'development')); // true only on local development
 
 date_default_timezone_set('Asia/Singapore');
 
@@ -35,10 +100,10 @@ date_default_timezone_set('Asia/Singapore');
 // Site — Asian audience, English UI, USD prices
 // ============================================================
 define('SITE_NAME', 'MrHub Compara');
-define('SITE_TAGLINE', 'Compare the best deals across Asia');
-define('SITE_DOMAIN', 'mrhubcompara.com');
-define('SITE_URL', 'https://mrhubcompara.com');
-define('SITE_EMAIL', 'contact@mrhubcompara.com');
+define('SITE_TAGLINE', 'Compare the best DHgate deals across Asia');
+define('SITE_DOMAIN', (string) envVal('SITE_DOMAIN', 'mrhubcompara.com'));
+define('SITE_URL', (string) envVal('SITE_URL', 'https://mrhubcompara.com'));
+define('SITE_EMAIL', (string) envVal('SITE_EMAIL', 'contact@mrhubcompara.com'));
 define('SITE_LOCALE', 'en_SG');          // primary locale
 define('SITE_CURRENCY', 'USD');
 define('SITE_TIMEZONE', 'Asia/Singapore');
@@ -51,12 +116,12 @@ const SITE_LOCALES = ['en-SG', 'en-MY', 'en-PH', 'en-GB'];
 // ============================================================
 // Fill in with the data created in cPanel > MySQL Databases.
 // HostGator example: DB_NAME = 'user_mrhubcompara'.
-define('DB_HOST', 'localhost');
-define('DB_NAME', 'YOUR_DATABASE_HERE'); // e.g. user_mrhubcompara
-define('DB_USER', 'YOUR_DB_USER_HERE');  // e.g. user_mrhubcompara
-define('DB_PASS', 'YOUR_DB_PASSWORD_HERE');
+define('DB_HOST', (string) envVal('DB_HOST', 'localhost'));
+define('DB_NAME', (string) envVal('DB_NAME', 'YOUR_DATABASE_HERE')); // e.g. user_mrhubcompara
+define('DB_USER', (string) envVal('DB_USER', 'YOUR_DB_USER_HERE'));  // e.g. user_mrhubcompara
+define('DB_PASS', (string) envVal('DB_PASS', 'YOUR_DB_PASSWORD_HERE'));
 define('DB_CHARSET', 'utf8mb4');
-define('DB_PORT', 3306);
+define('DB_PORT', (int) envVal('DB_PORT', 3306));
 
 // ============================================================
 // Awin — Publisher Product Feed (Google Format / JSONL)
@@ -92,8 +157,8 @@ const AWIN_PARTNERS = [
         'name'            => 'DHgate',
         'slug'            => 'dhgate',
         'locale'          => 'en_SG',
-        'commission_note' => '2%-51% commission, 30-day cookie',
-        'active'          => true,
+        'commission_note' => '3%-60% commission (DHgate direct programme)',
+        'active'          => false,
     ],
 ];
 
@@ -121,26 +186,26 @@ const AWIN_PARTNERS = [
 //   leave '' to always go through the refresh flow.
 // - DHGATE_AFFILIATE_ID: your affiliate ID from the DHgate
 //   affiliate dashboard (used to build tracking links).
-define('DHGATE_APP_KEY', 'YOUR_DHGATE_APP_KEY_HERE');
-define('DHGATE_APP_SECRET', 'YOUR_DHGATE_APP_SECRET_HERE');
-define('DHGATE_REFRESH_TOKEN', 'YOUR_DHGATE_REFRESH_TOKEN_HERE');
-define('DHGATE_ACCESS_TOKEN', '');
-define('DHGATE_AFFILIATE_ID', 'YOUR_DHGATE_AFFILIATE_ID_HERE');
+define('DHGATE_APP_KEY', (string) envVal('DHGATE_APP_KEY', 'YOUR_DHGATE_APP_KEY_HERE'));
+define('DHGATE_APP_SECRET', (string) envVal('DHGATE_APP_SECRET', 'YOUR_DHGATE_APP_SECRET_HERE'));
+define('DHGATE_REFRESH_TOKEN', (string) envVal('DHGATE_REFRESH_TOKEN', 'YOUR_DHGATE_REFRESH_TOKEN_HERE'));
+define('DHGATE_ACCESS_TOKEN', (string) envVal('DHGATE_ACCESS_TOKEN', ''));
+define('DHGATE_AFFILIATE_ID', (string) envVal('DHGATE_AFFILIATE_ID', 'YOUR_DHGATE_AFFILIATE_ID_HERE'));
 
 // Endpoints (public DHgate Open Platform docs).
-define('DHGATE_API_BASE_URL', 'https://api.dhgate.com');
-define('DHGATE_TOKEN_URL', 'https://secure.dhgate.com/dop/oauth2/access_token');
-define('DHGATE_AUTHORIZE_URL', 'https://secure.dhgate.com/dop/oauth2/authorize');
-define('DHGATE_ITEM_LIST_METHOD', 'dh.dropshipping.item.list');
-define('DHGATE_ITEM_LIST_VERSION', '1.0');
+define('DHGATE_API_BASE_URL', (string) envVal('DHGATE_API_BASE_URL', 'https://api.dhgate.com'));
+define('DHGATE_TOKEN_URL', (string) envVal('DHGATE_TOKEN_URL', 'https://secure.dhgate.com/dop/oauth2/access_token'));
+define('DHGATE_AUTHORIZE_URL', (string) envVal('DHGATE_AUTHORIZE_URL', 'https://secure.dhgate.com/dop/oauth2/authorize'));
+define('DHGATE_ITEM_LIST_METHOD', (string) envVal('DHGATE_ITEM_LIST_METHOD', 'dh.dropshipping.item.list'));
+define('DHGATE_ITEM_LIST_VERSION', (string) envVal('DHGATE_ITEM_LIST_VERSION', '1.0'));
 
 // What to import: keyword search and/or display category
 // (dispCategoryId from dh.dropshipping.dispcategory.list).
 // Leave both '' only if the granted API lists without filters.
-define('DHGATE_SEARCH_KEYWORDS', '');   // e.g. 'wireless earbuds'
-define('DHGATE_DISP_CATEGORY_ID', '');  // e.g. '105005002'
-define('DHGATE_MAX_PRODUCTS_PER_RUN', 500);
-define('DHGATE_PAGE_SIZE', 60);         // API maximum is 60
+define('DHGATE_SEARCH_KEYWORDS', (string) envVal('DHGATE_SEARCH_KEYWORDS', ''));   // e.g. 'wireless earbuds'
+define('DHGATE_DISP_CATEGORY_ID', (string) envVal('DHGATE_DISP_CATEGORY_ID', ''));  // e.g. '105005002'
+define('DHGATE_MAX_PRODUCTS_PER_RUN', (int) envVal('DHGATE_MAX_PRODUCTS_PER_RUN', 500));
+define('DHGATE_PAGE_SIZE', (int) envVal('DHGATE_PAGE_SIZE', 60));         // API maximum is 60
 
 // --- TO CONFIRM IN THE DHGATE PANEL (not in the public docs) ---
 // Affiliate tracking-link format. Generate one link in the
@@ -151,12 +216,73 @@ define('DHGATE_PAGE_SIZE', 60);         // API maximum is 60
 // If it is just the product URL plus one parameter, set that
 // parameter name in DHGATE_TRACKING_PARAM instead. Until one of
 // these matches the dashboard, links may not attribute sales.
-define('DHGATE_LINK_TEMPLATE', '');
-define('DHGATE_TRACKING_PARAM', 'affiliate_id');
+define('DHGATE_LINK_TEMPLATE', (string) envVal('DHGATE_LINK_TEMPLATE', ''));
+define('DHGATE_AFFILIATE_SOURCE', (string) envVal('DHGATE_AFFILIATE_SOURCE', ''));
+define('DHGATE_AFFILIATE_LINK_TOKEN', (string) envVal('DHGATE_AFFILIATE_LINK_TOKEN', ''));
+define('DHGATE_TRACKING_PARAM', (string) envVal('DHGATE_TRACKING_PARAM', 'affiliate_id'));
+// Scraper defaults (used by cron/scrape_dhgate.php and sync_dhgate.php --scrape)
+define('DHGATE_SCRAPER_KEYWORDS', (string) envVal('DHGATE_SCRAPER_KEYWORDS', 'wireless earbuds,smartwatch,summer dress,led desk lamp,gaming keyboard,backpack,skincare,dash cam'));
+define('DHGATE_SCRAPER_DELAY_MS', (int) envVal('DHGATE_SCRAPER_DELAY_MS', 500));
 // Router parameter carrying the App Key (confirm in console docs).
-define('DHGATE_APP_KEY_PARAM', 'app_key');
+define('DHGATE_APP_KEY_PARAM', (string) envVal('DHGATE_APP_KEY_PARAM', 'app_key'));
 // Prefix for relative imgUrl paths returned by the API.
-define('DHGATE_IMAGE_BASE_URL', 'https://www.dhgate.com');
+define('DHGATE_IMAGE_BASE_URL', (string) envVal('DHGATE_IMAGE_BASE_URL', 'https://www.dhgate.com'));
+// Optional S2S postback verification token (when DHgate S2S postback is enabled).
+define('DHGATE_S2S_POSTBACK_TOKEN', (string) envVal('DHGATE_S2S_POSTBACK_TOKEN', ''));
+// Optional local feed/scraper export path (JSON / JSONL / CSV).
+define('DHGATE_FEED_FILE', (string) envVal('DHGATE_FEED_FILE', ''));
+
+// ============================================================
+// DHgate XML Affiliate Feeds (7 Commission Tiers: A..G)
+// ============================================================
+// Priority weight allows surfacing higher-commission tiers (F, G)
+// first in the storefront and related-product recommendations.
+const DHGATE_XML_FEEDS = [
+    'G' => [
+        'tier'             => 'G',
+        'weight'           => 7,
+        'commission_range' => '15% <= Comissão <= 22%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_G.xml',
+    ],
+    'F' => [
+        'tier'             => 'F',
+        'weight'           => 6,
+        'commission_range' => '12% <= Comissão < 15%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_F.xml',
+    ],
+    'E' => [
+        'tier'             => 'E',
+        'weight'           => 5,
+        'commission_range' => '10% <= Comissão < 12%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_E.xml',
+    ],
+    'D' => [
+        'tier'             => 'D',
+        'weight'           => 4,
+        'commission_range' => '8% <= Comissão < 10%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_D.xml',
+    ],
+    'C' => [
+        'tier'             => 'C',
+        'weight'           => 3,
+        'commission_range' => '6% <= Comissão < 8%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_C.xml',
+    ],
+    'B' => [
+        'tier'             => 'B',
+        'weight'           => 2,
+        'commission_range' => '4% <= Comissão < 6%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_B.xml',
+    ],
+    'A' => [
+        'tier'             => 'A',
+        'weight'           => 1,
+        'commission_range' => 'Comissão < 4%',
+        'url'              => 'http://download.dhgate.com/cps/googleyf/dataFeed_US_PRODUCT_A.xml',
+    ],
+];
+define('XML_FEED_TIMEOUT', (int) envVal('XML_FEED_TIMEOUT', 7200));
+define('XML_BATCH_SIZE', (int) envVal('XML_BATCH_SIZE', 500));
 // OAuth token cache (rotated refresh token lives here).
 // Keep the folder writable by PHP and blocked from the web.
 define('DHGATE_TOKEN_CACHE_FILE', __DIR__ . '/../logs/dhgate_token.json');
@@ -165,9 +291,9 @@ define('DHGATE_TOKEN_CACHE_FILE', __DIR__ . '/../logs/dhgate_token.json');
 // Cron token — protect cron/sync_awin.php + cron/sync_dhgate.php
 // ============================================================
 // Generate a long random string, e.g.: openssl rand -hex 32
-// cPanel cron: php /home/USER/public_html/cron/sync_awin.php --token=YOUR_TOKEN
-// Or via URL (not recommended): /cron/sync_awin.php?token=YOUR_TOKEN
-define('CRON_TOKEN', 'REPLACE_WITH_A_LONG_RANDOM_TOKEN');
+// cPanel cron: php /home/USER/public_html/cron/sync_dhgate.php --token=YOUR_TOKEN
+// Or via URL (not recommended): /cron/sync_dhgate.php?token=YOUR_TOKEN
+define('CRON_TOKEN', (string) envVal('CRON_TOKEN', envVal('CRON_SECRET_TOKEN', 'REPLACE_WITH_A_LONG_RANDOM_TOKEN')));
 
 // ============================================================
 // Admin — simple panel /admin/ (optional, see README.md)
@@ -184,21 +310,21 @@ define('ADMIN_PASS_HASH', 'REPLACE_WITH_HASH_FROM_password_hash');
 // ============================================================
 define('MAX_DISCOUNT_PCT', 85);     // discounts above this are unrealistic — skip + log
 define('MAX_SLUG_LENGTH', 65);      // max slug characters
-define('INACTIVE_DAYS', 15);        // days unseen = inactive
+define('INACTIVE_DAYS', (int) envVal('INACTIVE_DAYS', envVal('STALE_PRODUCT_DAYS', 15)));        // days unseen = inactive
 define('AWIN_MAX_PRODUCTS_PER_RUN', 500); // products imported per partner per run
 define('AWIN_SLEEP_BETWEEN_PARTNERS', 12); // seconds — respects 5 req/min
-define('CURL_TIMEOUT', 30);         // seconds — feed download timeout
+define('CURL_TIMEOUT', (int) envVal('DHGATE_TIMEOUT', 30));         // seconds — API/feed timeout
 define('CURL_CONNECT_TIMEOUT', 10); // seconds — connection timeout
 
 // ============================================================
 // SEO / Sitemap
 // ============================================================
-// Sitemap is sharded: 5,000 URLs per file (see includes/sitemap.php).
+// Sitemap is sharded: up to 50,000 URLs per file (see includes/sitemap.php).
 // sitemap.xml is an INDEX pointing at sitemap-pages.xml,
 // sitemap-categories.xml, sitemap-partners.xml and
 // sitemap-deals-1.xml, sitemap-deals-2.xml, ...
-define('SITEMAP_URLS_PER_FILE', 5000);
-define('PRODUCTS_PER_PAGE', 24);
+define('SITEMAP_URLS_PER_FILE', (int) envVal('SITEMAP_URLS_PER_FILE', 50000));
+define('PRODUCTS_PER_PAGE', (int) envVal('PRODUCTS_PER_PAGE', 24));
 
 // ============================================================
 // Errors — production never shows errors to visitors
@@ -219,13 +345,18 @@ if (APP_DEBUG) {
 // PDO connection — singleton (same pattern as MaxPet)
 // ============================================================
 /**
- * Returns the shared PDO connection.
+ * Returns the shared PDO connection (pass $reconnect = true to drop a stale
+ * connection and open a fresh one after long file downloads).
  *
  * @throws PDOException if the connection fails
  */
-function getPDO(): PDO
+function getPDO(bool $reconnect = false): PDO
 {
     static $pdo = null;
+
+    if ($reconnect) {
+        $pdo = null;
+    }
 
     if ($pdo instanceof PDO) {
         return $pdo;

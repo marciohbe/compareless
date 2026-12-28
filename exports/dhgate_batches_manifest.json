@@ -1,0 +1,34 @@
+{
+  "scanned_active_products": 1689930,
+  "raw_emitted": 1689930,
+  "skipped_non_dhgate": 0,
+  "invalid_filtered": 0,
+  "duplicates_removed": 5762,
+  "total_unique_urls": 1684168,
+  "batch_size": 1000,
+  "total_csv_files": 1685,
+  "last_csv_rows": 168,
+  "csv_header": "Original Link",
+  "encoding": "UTF-8 (no BOM), CRLF",
+  "ordering": "priority_weight DESC (highest commission tiers first)",
+  "split_zips": [
+    {
+      "file": "dhgate_batches_part1.zip",
+      "csvs": 843,
+      "first": "dhgate_batch_0001.csv",
+      "last": "dhgate_batch_0843.csv",
+      "urls": 843000,
+      "bytes": 20458307,
+      "mb": 19.51
+    },
+    {
+      "file": "dhgate_batches_part2.zip",
+      "csvs": 842,
+      "first": "dhgate_batch_0844.csv",
+      "last": "dhgate_batch_1685.csv",
+      "urls": 841168,
+      "bytes": 22056169,
+      "mb": 21.03
+    }
+  ]
+}

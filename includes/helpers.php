@@ -28,8 +28,25 @@ const SPAM_WORDS = [
 
 function removeAccents(string $s): string
 {
-    $t = iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s);
-    return $t === false ? $s : $t;
+    static $map = [
+        'À'=>'A','Á'=>'A','Â'=>'A','Ã'=>'A','Ä'=>'A','Å'=>'A','Æ'=>'AE','Ç'=>'C',
+        'È'=>'E','É'=>'E','Ê'=>'E','Ë'=>'E','Ì'=>'I','Í'=>'I','Î'=>'I','Ï'=>'I',
+        'Ð'=>'D','Ñ'=>'N','Ò'=>'O','Ó'=>'O','Ô'=>'O','Õ'=>'O','Ö'=>'O','Ø'=>'O',
+        'Ù'=>'U','Ú'=>'U','Û'=>'U','Ü'=>'U','Ý'=>'Y','Þ'=>'TH','ß'=>'ss',
+        'à'=>'a','á'=>'a','â'=>'a','ã'=>'a','ä'=>'a','å'=>'a','æ'=>'ae','ç'=>'c',
+        'è'=>'e','é'=>'e','ê'=>'e','ë'=>'e','ì'=>'i','í'=>'i','î'=>'i','ï'=>'i',
+        'ð'=>'d','ñ'=>'n','ò'=>'o','ó'=>'o','ô'=>'o','õ'=>'o','ö'=>'o','ø'=>'o',
+        'ù'=>'u','ú'=>'u','û'=>'u','ü'=>'u','ý'=>'y','þ'=>'th','ÿ'=>'y',
+        'Œ'=>'OE','œ'=>'oe','Š'=>'S','š'=>'s','Ž'=>'Z','ž'=>'z','Ÿ'=>'Y',
+    ];
+    $s = strtr($s, $map);
+    $t = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s);
+    if ($t !== false) {
+        // Strip transliteration artifact quotes/tildes before slugifying
+        $t = str_replace(["'", '`', '^', '~', '"'], '', $t);
+        return $t;
+    }
+    return $s;
 }
 
 /**
@@ -37,7 +54,8 @@ function removeAccents(string $s): string
  */
 function slugify(string $title, int $max = 65): string
 {
-    $s = mb_strtolower($title, 'UTF-8');
+    $s = html_entity_decode($title, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $s = mb_strtolower($s, 'UTF-8');
     foreach (SPAM_WORDS as $spam) {
         $s = str_replace($spam, ' ', $s);
     }
@@ -90,10 +108,11 @@ function isBlacklisted(string $title): bool
     return false;
 }
 
-/** Clean a raw feed title: trim, strip spam phrases, cap length. */
+/** Clean a raw feed title: decode entities, trim, strip spam phrases, cap length. */
 function cleanTitle(string $title, int $max = 255): string
 {
-    $s = trim(preg_replace('/\s+/', ' ', $title) ?? '');
+    $s = html_entity_decode($title, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $s = trim(preg_replace('/\s+/', ' ', $s) ?? '');
     foreach (SPAM_WORDS as $spam) {
         $s = preg_replace('/\b' . preg_quote($spam, '/') . '\b/i', ' ', $s) ?? $s;
     }
@@ -119,6 +138,52 @@ function calculateDiscount(?float $current, ?float $original): ?int
 function esc(string $s): string
 {
     return htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+/**
+ * Build a deterministic, unique SEO slug from product title + unique ID:
+ * e.g. "portable-game-console-1573031446314459151".
+ * Handles accents, special characters, and guarantees uniqueness without
+ * needing per-row DB collision checks during batch imports.
+ */
+function buildProductSlug(string $title, string $productId, int $maxLength = 150): string
+{
+    $cleanId = preg_replace('/[^a-z0-9]+/i', '', strtolower(trim($productId))) ?? '';
+    $suffix = $cleanId !== '' ? '-' . $cleanId : '';
+    $baseMax = max(16, $maxLength - strlen($suffix));
+    $base = slugify($title, $baseMax);
+    $slug = $base . $suffix;
+    return strlen($slug) <= $maxLength ? $slug : substr($slug, 0, $maxLength);
+}
+
+/**
+ * Validate and normalize an image URL.
+ * Upgrades DHgate/dhresource HTTP URLs to HTTPS to prevent mixed content.
+ */
+function validateImageUrl(string $url): ?string
+{
+    $url = trim($url);
+    if ($url === '') {
+        return null;
+    }
+    if (str_starts_with($url, '//')) {
+        $url = 'https:' . $url;
+    }
+    if (preg_match('#^http://([a-z0-9.-]*\.(?:dhresource|dhgate)\.com)(/.*)$#i', $url, $m)) {
+        $url = 'https://' . strtolower($m[1]) . $m[2];
+    }
+    if (filter_var($url, FILTER_VALIDATE_URL) === false) {
+        return null;
+    }
+    $parts = parse_url($url);
+    if (!is_array($parts)) {
+        return null;
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    if (!in_array($scheme, ['http', 'https'], true) || empty($parts['host'])) {
+        return null;
+    }
+    return mb_substr($url, 0, 500);
 }
 
 /**

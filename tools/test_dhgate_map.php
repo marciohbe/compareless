@@ -61,7 +61,7 @@ echo "MrHub Compara — DHgate direct mapping test (DEMO data, no DB, no credent
 check(count($rows) === 5, 'extractDhgateItems finds 5 rows nested in data.itemList');
 
 // Test affiliate-link building with a fake ID (never a real one).
-$overrides = ['affiliate_id' => 'TEST-AFF-123'];
+$overrides = ['affiliate_id' => 'TEST-AFF-123', 'affiliate_source' => '', 'link_token' => '', 'link_template' => ''];
 
 $mapped = [];
 $rejected = [];
@@ -124,10 +124,38 @@ foreach ($mapped as $code => $prod) {
 $tpl = buildDhgateAffiliateLink(
     ['itemCode' => '999'],
     'https://www.dhgate.com/product/x/999.html',
-    ['affiliate_id' => 'AFF9', 'link_template' => 'https://example.com/go?u={url}&a={affiliate_id}&i={item_code}']
+    ['affiliate_id' => 'AFF9', 'subid' => 'hero', 'link_template' => 'https://example.com/go?u={url}&a={affiliate_id}&i={item_code}&s={subid}']
 );
-check($tpl === 'https://example.com/go?u=https%3A%2F%2Fwww.dhgate.com%2Fproduct%2Fx%2F999.html&a=AFF9&i=999',
+check($tpl === 'https://example.com/go?u=https%3A%2F%2Fwww.dhgate.com%2Fproduct%2Fx%2F999.html&a=AFF9&i=999&s=hero',
     'DHGATE_LINK_TEMPLATE placeholders substituted + URL-encoded');
+
+// Feed/scraper-style row fields map cleanly as well.
+$scraped = mapDhgateItem([
+    'id' => '200000001',
+    'title' => 'Portable Bluetooth Mini Speaker Waterproof',
+    'image' => 'https://example-cdn.dhgate.com/speaker.jpg',
+    'price' => '39.99',
+    'sale_price' => '19.99',
+    'rating' => '4.8',
+    'orders' => '210',
+], $categoryIds, $overrides);
+check($scraped['ok'] === true && ($scraped['product']['discount_pct'] ?? 0) === 50 && ($scraped['product']['sales'] ?? 0) === 210,
+    'feed/scraper-style row fields (id/title/image/price/sale_price/orders) map cleanly');
+
+// Exact DHgate yfaf affiliate link builder + pt.dhgate.com canonicalization.
+$ptUrl = 'https://pt.dhgate.com/product/2026-new-jc-collection-cherry-blossom-ear/1130815811.html?dspm=pcpt.drt-4119.rec_fd-floor_1726626171672.tab1-1.SNAm0X7gVEgZQ90o6DME&resource_id=1130815811&d1_click_type=item&scm_id=undefined&skuId=1572135125819449344&stockCountry=CN';
+$expectedYfaf = 'https://www.dhgate.com/product/2026-new-jc-collection-cherry-blossom-ear/1130815811.html?f=bm%7Caff%7Cyfaf%7C3807556%7C3807556_3808929_396482%7CL6b1771dae4b07471e1afa64a%7C';
+$builtYfaf = buildDhgateAffiliateLink(
+    ['itemCode' => '1130815811'],
+    $ptUrl,
+    [
+        'affiliate_id'     => '3807556',
+        'affiliate_source' => '3807556_3808929_396482',
+        'link_token'       => 'L6b1771dae4b07471e1afa64a',
+        'link_template'    => '',
+    ]
+);
+check($builtYfaf === $expectedYfaf, 'pt.dhgate.com URL canonicalized and built into exact yfaf affiliate link');
 
 // A tracking URL supplied by the API always wins over templates.
 $tracked = buildDhgateAffiliateLink(
