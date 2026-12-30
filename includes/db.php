@@ -1,25 +1,39 @@
 <?php
 /**
  * MrHub Compara — includes/db.php
- * Data-access layer. Requires config/config.php.
+ * Data-access layer with explicit lean column projection and CatalogCache.
+ * Requires config/config.php.
  */
 declare(strict_types=1);
 
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/cache.php';
+require_once __DIR__ . '/tracking_protection.php';
 require_once __DIR__ . '/catalog_navigation.php';
+require_once __DIR__ . '/search_engine.php';
+
+/**
+ * Lean column list for product cards, carousels, search results, and ItemList JSON-LD.
+ * Avoids pulling large TEXT `description` and unused `seo_*` columns on listings.
+ */
+const PRODUCT_CARD_COLUMNS = 'p.id, p.category_id, p.partner_id, p.slug, p.title, p.clean_title, p.h1, p.original_price_usd, p.discount_pct, p.priority_weight, p.rating, p.sales, p.image_url, p.specs, p.status, p.active';
 
 function getCategoryBySlug(PDO $pdo, string $slug): ?array
 {
-    $st = $pdo->prepare("SELECT * FROM categories WHERE slug = ? AND active = 1 LIMIT 1");
-    $st->execute([$slug]);
-    $r = $st->fetch();
-    return $r ?: null;
+    foreach (getCategories($pdo) as $cat) {
+        if (($cat['slug'] ?? '') === $slug) {
+            return $cat;
+        }
+    }
+    return null;
 }
 
 function getCategories(PDO $pdo): array
 {
-    return $pdo->query("SELECT * FROM categories WHERE active = 1 ORDER BY sort_order ASC, name ASC")->fetchAll();
+    return CatalogCache::instance()->remember('taxonomy', 'categories_v1', CACHE_TTL_TAXONOMY, static function () use ($pdo): array {
+        return $pdo->query("SELECT id, name, slug, description_seo, guide_text, keywords_api, sort_order, active FROM categories WHERE active = 1 ORDER BY sort_order ASC, name ASC")->fetchAll(PDO::FETCH_ASSOC);
+    }, 3600);
 }
 
 /**
@@ -34,25 +48,22 @@ function getCachedCatalogStats(PDO $pdo, bool $forceRefresh = false): array
         $raw = @file_get_contents($cacheFile);
         $data = is_string($raw) ? json_decode($raw, true) : null;
         if (is_array($data) && isset($data['total'], $data['categories'], $data['price_stats'], $data['ts'])) {
-            // Cron refreshes this exact snapshot. Serve stale data during a delayed job
-            // rather than starting a million-row scan on every concurrent request.
             return $data;
         }
     }
 
-    // Query verified-only catalog stats directly from affiliate_verified_products (fast!).
     require_once __DIR__ . '/affiliate_links.php';
     return refreshVerifiedCatalogStatsCache($pdo, dirname(__DIR__));
 }
 
-/** Per-category USD price stats (min, avg, max, count) from 24h stats cache. */
+/** Per-category USD price stats (min, avg, max, count) from stats cache. */
 function getCategoryPriceStats(PDO $pdo): array
 {
     $stats = getCachedCatalogStats($pdo);
     return is_array($stats['price_stats'] ?? null) ? $stats['price_stats'] : [];
 }
 
-/** Product count per category (active products only). */
+/** Product count per category (active verified products only). */
 function getCategoryCounts(PDO $pdo): array
 {
     $stats = getCachedCatalogStats($pdo);
@@ -90,7 +101,7 @@ function enrichProductRows(PDO $pdo, array $rows): array
         $r['category_name'] = $catMap[$cid]['name'] ?? ($r['category_name'] ?? 'Deals');
         $r['category_slug'] = $r['category_slug'] ?? ($catMap[$cid]['slug'] ?? 'electronics');
         $r['partner_name'] = $ptMap[$pid]['name'] ?? ($r['partner_name'] ?? 'DHgate');
-        $r['partner_slug'] = $ptMap[$pid]['slug'] ?? ($r['partner_slug'] ?? 'dhgate');
+        $r['partner_slug'] = $r['partner_slug'] ?? ($ptMap[$pid]['slug'] ?? 'dhgate');
     }
     unset($r);
     return $rows;
@@ -98,19 +109,34 @@ function enrichProductRows(PDO $pdo, array $rows): array
 
 function getPartnerBySlug(PDO $pdo, string $slug): ?array
 {
-    $st = $pdo->prepare("SELECT * FROM partners WHERE slug = ? AND active = 1 LIMIT 1");
-    $st->execute([$slug]);
-    $r = $st->fetch();
-    return $r ?: null;
+    foreach (getPartners($pdo) as $pt) {
+        if (($pt['slug'] ?? '') === $slug) {
+            return $pt;
+        }
+    }
+    return null;
 }
 
 function getPartners(PDO $pdo): array
 {
-    return $pdo->query("SELECT * FROM partners WHERE active = 1 ORDER BY name ASC")->fetchAll();
+    return CatalogCache::instance()->remember('taxonomy', 'partners_v1', CACHE_TTL_TAXONOMY, static function () use ($pdo): array {
+        return $pdo->query("SELECT id, awin_advertiser_id, name, slug, locale, commission_note, active FROM partners WHERE active = 1 ORDER BY name ASC")->fetchAll(PDO::FETCH_ASSOC);
+    }, 3600);
 }
 
+/**
+ * Fetch product detail row with verified affiliate link (cached only when verified!).
+ * Unverified products are never cached as public product entries.
+ */
 function getProductBySlug(PDO $pdo, string $slug): ?array
 {
+    $cache = CatalogCache::instance();
+    $cacheKey = $cache->buildKey('product', ['slug' => $slug]);
+    $cached = $cache->getMeta($cacheKey, false);
+    if ($cached['hit'] && is_array($cached['value'])) {
+        return $cached['value'];
+    }
+
     $st = $pdo->prepare("
         SELECT p.*, c.name AS category_name, c.slug AS category_slug,
                pt.name AS partner_name, pt.slug AS partner_slug,
@@ -127,16 +153,18 @@ function getProductBySlug(PDO $pdo, string $slug): ?array
         WHERE p.slug = ? LIMIT 1
     ");
     $st->execute([$slug]);
-    $r = $st->fetch();
+    $r = $st->fetch(PDO::FETCH_ASSOC);
     if (!$r) {
         return null;
     }
     if (!empty($r['verified_product_id'])) {
+        // Preserve official DHgate affiliate link byte-for-byte
         $r['affiliate_link'] = (string) $r['verified_affiliate_link'];
         $r['affiliate_short_link'] = $r['verified_short_link'] ?? null;
         if ((float) ($r['verified_price_usd'] ?? 0) > 0) {
             $r['price_usd'] = $r['verified_price_usd'];
         }
+        $cache->set($cacheKey, $r, CACHE_TTL_PRODUCT);
     }
     return $r;
 }
@@ -154,149 +182,84 @@ function countProducts(PDO $pdo, array $filters = []): int
         }
     }
     if (count($filters) === 1 && !empty($filters['partner_id'])) {
-        // Fast path: when only one active partner exists (DHgate), total equals cached catalog total.
         $activePartners = getPartners($pdo);
         if (count($activePartners) === 1 && (int) $activePartners[0]['id'] === (int) $filters['partner_id']) {
             return (int) getCachedCatalogStats($pdo)['total'];
         }
     }
-    [$where, $params] = buildProductWhere($filters);
-    $st = $pdo->prepare("SELECT COUNT(*) FROM affiliate_verified_products avp JOIN products p ON p.id = avp.product_id $where");
-    $st->execute($params);
-    return (int) $st->fetchColumn();
+    return (int) CatalogCache::instance()->remember('counts', $filters, CACHE_TTL_CATEGORY, static function () use ($pdo, $filters): int {
+        [$where, $params] = buildProductWhere($filters);
+        $st = $pdo->prepare("SELECT COUNT(*) FROM affiliate_verified_products avp JOIN products p ON p.id = avp.product_id {$where}");
+        $st->execute($params);
+        return (int) $st->fetchColumn();
+    }, 300);
 }
 
 function listProducts(PDO $pdo, array $filters = [], int $limit = 24, int $offset = 0, string $order = 'priority'): array
 {
-    [$where, $params] = buildProductWhere($filters);
-    $orderSql = match ($order) {
-        'price-asc'  => 'avp.price_usd ASC, avp.product_id ASC',
-        'price-desc' => 'avp.price_usd DESC, avp.product_id DESC',
-        'rating'     => 'avp.rating DESC, avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC',
-        'sales'      => 'avp.sales DESC, avp.product_id DESC',
-        'newest'     => 'avp.verified_at DESC, avp.product_id DESC',
-        'discount'   => 'avp.discount_pct DESC, avp.product_id DESC',
-        default      => 'avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC',
+    $useCache = $offset <= 240 && empty($filters['search']);
+    $producer = static function () use ($pdo, $filters, $limit, $offset, $order): array {
+        [$where, $params] = buildProductWhere($filters);
+        $orderSql = match ($order) {
+            'price-asc'  => 'avp.price_usd ASC, avp.product_id ASC',
+            'price-desc' => 'avp.price_usd DESC, avp.product_id DESC',
+            'rating'     => 'avp.rating DESC, avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC',
+            'sales'      => 'avp.sales DESC, avp.product_id DESC',
+            'newest'     => 'avp.verified_at DESC, avp.product_id DESC',
+            'discount'   => 'avp.discount_pct DESC, avp.product_id DESC',
+            default      => 'avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC',
+        };
+        $cardCols = PRODUCT_CARD_COLUMNS;
+        $sql = "
+            SELECT /*+ MAX_EXECUTION_TIME(4000) */ {$cardCols},
+                   avp.affiliate_link AS affiliate_link,
+                   avp.affiliate_short_link AS affiliate_short_link,
+                   avp.price_usd AS price_usd,
+                   avp.verified_at AS affiliate_verified_at
+            FROM affiliate_verified_products avp
+            JOIN products p ON p.id = avp.product_id
+            {$where}
+            ORDER BY {$orderSql}
+            LIMIT :limit OFFSET :offset
+        ";
+        $st = $pdo->prepare($sql);
+        foreach ($params as $k => $v) {
+            $st->bindValue($k, $v);
+        }
+        $st->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $st->bindValue(':offset', $offset, PDO::PARAM_INT);
+        $st->execute();
+        return enrichProductRows($pdo, $st->fetchAll(PDO::FETCH_ASSOC));
     };
 
-    $sql = "
-        SELECT /*+ MAX_EXECUTION_TIME(4000) */ p.*,
-               avp.affiliate_link AS affiliate_link,
-               avp.affiliate_short_link AS affiliate_short_link,
-               avp.price_usd AS price_usd,
-               avp.verified_at AS affiliate_verified_at
-        FROM affiliate_verified_products avp
-        JOIN products p ON p.id = avp.product_id
-        $where
-        ORDER BY $orderSql
-        LIMIT :limit OFFSET :offset
-    ";
-    $st = $pdo->prepare($sql);
-    foreach ($params as $k => $v) {
-        $st->bindValue($k, $v);
+    if (!$useCache) {
+        return $producer();
     }
-    $st->bindValue(':limit', $limit, PDO::PARAM_INT);
-    $st->bindValue(':offset', $offset, PDO::PARAM_INT);
-    $st->execute();
-    return enrichProductRows($pdo, $st->fetchAll());
+    $ns = !empty($filters['category_id']) ? 'cat_' . (int) $filters['category_id'] : 'home';
+    $ttl = !empty($filters['category_id']) ? CACHE_TTL_CATEGORY : CACHE_TTL_HOME;
+    return CatalogCache::instance()->remember($ns, [
+        'f' => $filters, 'l' => $limit, 'o' => $offset, 'ord' => $order,
+    ], $ttl, $producer, 300);
 }
 
 /**
- * Verified-only search: queries affiliate_verified_products joined with products
- * so only products with verified affiliate links can appear in search results.
+ * Verified-only hybrid search delegating to CatalogSearchDriver.
  *
  * @return array{total: int, products: array<int, array>}
  */
 function searchProductsWithCount(PDO $pdo, array $filters, int $limit = 24, int $offset = 0, string $order = 'rating'): array
 {
-    [$where, $params] = buildProductWhere($filters);
-    $orderSql = match ($order) {
-        'price-asc'  => 'avp.price_usd ASC, avp.product_id ASC',
-        'price-desc' => 'avp.price_usd DESC, avp.product_id DESC',
-        'discount'   => 'avp.discount_pct DESC, avp.priority_weight DESC, avp.product_id DESC',
-        'newest'     => 'avp.verified_at DESC, avp.product_id DESC',
-        'priority'   => 'avp.priority_weight DESC, avp.rating DESC, avp.discount_pct DESC, avp.product_id DESC',
-        default      => 'avp.rating DESC, avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC',
-    };
-
-    // Bounded candidate scan via FULLTEXT (if search present) or verified table directly
-    $st = $pdo->prepare("
-        SELECT /*+ MAX_EXECUTION_TIME(4000) */ avp.product_id, avp.rating, avp.priority_weight, avp.discount_pct, avp.price_usd, avp.verified_at
-        FROM affiliate_verified_products avp
-        STRAIGHT_JOIN products p ON p.id = avp.product_id
-        $where
-        LIMIT 1000
-    ");
-    foreach ($params as $k => $v) {
-        $st->bindValue($k, $v);
-    }
-    $st->execute();
-    $cands = $st->fetchAll(PDO::FETCH_NUM);
-    $total = count($cands);
-    if ($total === 0) {
-        return ['total' => 0, 'products' => []];
-    }
-
-    usort($cands, static function (array $a, array $b) use ($order): int {
-        return match ($order) {
-            'price-asc'  => ((float) $a[4]) <=> ((float) $b[4]),
-            'price-desc' => ((float) $b[4]) <=> ((float) $a[4]),
-            'discount'   => ((int) $b[3]) <=> ((int) $a[3]) ?: ((int) $b[2]) <=> ((int) $a[2]),
-            'newest'     => strcmp((string) $b[5], (string) $a[5]) ?: ((int) $b[0]) <=> ((int) $a[0]),
-            'priority'   => ((int) $b[2]) <=> ((int) $a[2]) ?: ((float) $b[1]) <=> ((float) $a[1]) ?: ((int) $b[3]) <=> ((int) $a[3]),
-            default      => ((float) $b[1]) <=> ((float) $a[1]) ?: ((int) $b[2]) <=> ((int) $a[2]) ?: ((int) $b[3]) <=> ((int) $a[3]),
-        };
-    });
-
-    $slice = array_slice($cands, $offset, $limit);
-    if ($slice === []) {
-        return ['total' => $total, 'products' => []];
-    }
-    $ids = array_map(static fn(array $r): int => (int) $r[0], $slice);
-    $ph = implode(',', array_fill(0, count($ids), '?'));
-    $stRows = $pdo->prepare("
-        SELECT p.*,
-               avp.affiliate_link AS affiliate_link,
-               avp.affiliate_short_link AS affiliate_short_link,
-               avp.price_usd AS price_usd,
-               avp.verified_at AS affiliate_verified_at
-        FROM affiliate_verified_products avp
-        JOIN products p ON p.id = avp.product_id
-        WHERE avp.product_id IN ({$ph})
-    ");
-    $stRows->execute($ids);
-    $byId = [];
-    foreach ($stRows->fetchAll() as $r) {
-        $byId[(int) $r['id']] = $r;
-    }
-    $ordered = [];
-    foreach ($ids as $id) {
-        if (isset($byId[$id])) {
-            $ordered[] = $byId[$id];
-        }
-    }
-    return ['total' => $total, 'products' => enrichProductRows($pdo, $ordered)];
+    $res = getCatalogSearchDriver($pdo)->search($filters, $limit, $offset, $order);
+    return ['total' => $res['total'], 'products' => $res['products']];
 }
 
 /**
  * Build a safe FULLTEXT BOOLEAN MODE expression (+word1* +word2*) from a user query.
- * Returns null when no token has >= 3 characters (InnoDB ft_min_word_len = 3).
+ * Kept for backwards compatibility with existing callers/tests.
  */
 function buildFulltextBooleanQuery(string $search): ?string
 {
-    $clean = preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $search) ?? '';
-    $tokens = array_values(array_filter(
-        preg_split('/\s+/', trim($clean)) ?: [],
-        static fn(string $t): bool => mb_strlen($t, 'UTF-8') >= 3
-    ));
-    if ($tokens === []) {
-        return null;
-    }
-    $parts = [];
-    foreach (array_slice($tokens, 0, 8) as $t) {
-        $parts[] = '+' . $t . '*';
-    }
-    return implode(' ', $parts);
+    return MySqlVerifiedSearchDriver::buildBooleanExpression($search);
 }
 
 function buildProductWhere(array $f): array
@@ -346,30 +309,35 @@ function buildProductWhere(array $f): array
 
 function getPriceHistory(PDO $pdo, int $productId, int $limit = 30): array
 {
-    $st = $pdo->prepare("SELECT price, collected_at FROM (SELECT id, price, collected_at FROM price_history WHERE product_id = ? ORDER BY collected_at DESC, id DESC LIMIT ?) recent ORDER BY collected_at ASC, id ASC");
-    $st->bindValue(1, $productId, PDO::PARAM_INT);
-    $st->bindValue(2, $limit, PDO::PARAM_INT);
-    $st->execute();
-    return $st->fetchAll();
+    return CatalogCache::instance()->remember('history', ['pid' => $productId, 'l' => $limit], CACHE_TTL_PRODUCT, static function () use ($pdo, $productId, $limit): array {
+        $st = $pdo->prepare("SELECT price, collected_at FROM (SELECT id, price, collected_at FROM price_history WHERE product_id = ? ORDER BY collected_at DESC, id DESC LIMIT ?) recent ORDER BY collected_at ASC, id ASC");
+        $st->bindValue(1, $productId, PDO::PARAM_INT);
+        $st->bindValue(2, $limit, PDO::PARAM_INT);
+        $st->execute();
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    }, 300);
 }
 
 function getRelatedProducts(PDO $pdo, int $categoryId, int $ignoreId, int $limit = 4): array
 {
-    $st = $pdo->prepare("
-        SELECT /*+ MAX_EXECUTION_TIME(2000) */ p.*,
-               avp.affiliate_link AS affiliate_link,
-               avp.affiliate_short_link AS affiliate_short_link,
-               avp.price_usd AS price_usd,
-               avp.verified_at AS affiliate_verified_at
-        FROM affiliate_verified_products avp
-        JOIN products p ON p.id = avp.product_id
-        WHERE avp.category_id = ? AND p.status = 'active' AND p.active = 1 AND avp.product_id != ?
-        ORDER BY avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC
-        LIMIT ?
-    ");
-    $st->bindValue(1, $categoryId, PDO::PARAM_INT);
-    $st->bindValue(2, $ignoreId, PDO::PARAM_INT);
-    $st->bindValue(3, $limit, PDO::PARAM_INT);
-    $st->execute();
-    return enrichProductRows($pdo, $st->fetchAll());
+    return CatalogCache::instance()->remember('related', ['cid' => $categoryId, 'ign' => $ignoreId, 'l' => $limit], CACHE_TTL_RELATED, static function () use ($pdo, $categoryId, $ignoreId, $limit): array {
+        $cardCols = PRODUCT_CARD_COLUMNS;
+        $st = $pdo->prepare("
+            SELECT /*+ MAX_EXECUTION_TIME(2000) */ {$cardCols},
+                   avp.affiliate_link AS affiliate_link,
+                   avp.affiliate_short_link AS affiliate_short_link,
+                   avp.price_usd AS price_usd,
+                   avp.verified_at AS affiliate_verified_at
+            FROM affiliate_verified_products avp
+            JOIN products p ON p.id = avp.product_id
+            WHERE avp.category_id = ? AND p.status = 'active' AND p.active = 1 AND avp.product_id != ?
+            ORDER BY avp.priority_weight DESC, avp.discount_pct DESC, avp.product_id DESC
+            LIMIT ?
+        ");
+        $st->bindValue(1, $categoryId, PDO::PARAM_INT);
+        $st->bindValue(2, $ignoreId, PDO::PARAM_INT);
+        $st->bindValue(3, $limit, PDO::PARAM_INT);
+        $st->execute();
+        return enrichProductRows($pdo, $st->fetchAll(PDO::FETCH_ASSOC));
+    }, 300);
 }

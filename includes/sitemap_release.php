@@ -106,7 +106,7 @@ function writeSitemapFiles(PDO $pdo, string $dir): array
         }
         foreach ($stats['categories'] as $cid => $count) {
             $p = $price[$cid] ?? ['min' => 0, 'max' => 0, 'sum' => 0, 'n' => 0];
-            $stats['price_stats'][$cid] = ['count' => $count, 'min' => $p['min'], 'max' => $p['max'], 'avg' => $p['n'] ? round($p['sum'] / $p['n'], 2) : 0];
+            $stats['price_stats'][$cid] = ['count' => $count, 'min' => round((float) $p['min'], 2), 'max' => round((float) $p['max'], 2), 'avg' => $p['n'] ? round($p['sum'] / $p['n'], 2) : 0];
         }
         // Exact URL coverage is checked against the same consistent DB snapshot.
         $dealCount = 0; foreach ($counts as $name => $count) { if (str_starts_with($name, 'sitemap-deals-')) { $dealCount += $count; } }

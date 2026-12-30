@@ -283,36 +283,90 @@ function processAffiliateLinkJob(PDO $pdo, array $job, string $root, bool $force
         $pdo->prepare("UPDATE affiliate_link_jobs SET detected_format = ?, total_rows = ?, valid_rows = ?, error_count = ? WHERE job_id = ?")
             ->execute([$detectedFormat, $counters['total_rows'], $counters['valid_rows'], $counters['error_count'], $jobId]);
 
-        // Match against `products.product_url` in chunks of 250 (safe on MySQL 5.7 without index)
+        // Feature-detect sidecar URL hash lookup table and extra AVP columns
+        $useUrlLookup = false;
+        try {
+            $hasLutRow = $pdo->query("SELECT 1 FROM product_url_lookup LIMIT 1")->fetchColumn();
+            $useUrlLookup = ($hasLutRow !== false);
+        } catch (Throwable) {
+            $useUrlLookup = false;
+        }
+        $hasAvpExtra = false;
+        try {
+            $extraCnt = (int) $pdo->query("
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema = DATABASE()
+                  AND table_name = 'affiliate_verified_products'
+                  AND column_name IN ('dhgate_id', 'brand', 'is_active')
+            ")->fetchColumn();
+            $hasAvpExtra = ($extraCnt === 3);
+        } catch (Throwable) {
+            $hasAvpExtra = false;
+        }
+
+        // Match against `products` in chunks of 250 (O(log n) via product_url_lookup when available)
         $allUrls = array_keys($entriesByUrl);
         $urlChunks = array_chunk($allUrls, 250);
+        $touchedCatIds = [];
+        $touchedProductSlugs = [];
 
         $stCheckExisting = $pdo->prepare("SELECT product_id FROM affiliate_verified_products WHERE url_hash = UNHEX(MD5(?)) LIMIT 1");
-        $stUpsertAvp = $pdo->prepare("
-            INSERT INTO affiliate_verified_products
-                (product_id, url_hash, original_url, affiliate_link, affiliate_short_link,
-                 price_usd, discount_pct, priority_weight, rating, sales,
-                 category_id, partner_id, title, source_job_id, verified_at)
-            VALUES
-                (:product_id, UNHEX(MD5(:original_url)), :orig_store, :affiliate_link, :affiliate_short_link,
-                 :price_usd, :discount_pct, :priority_weight, :rating, :sales,
-                 :category_id, :partner_id, :title, :source_job_id, NOW())
-            ON DUPLICATE KEY UPDATE
-                product_id = VALUES(product_id),
-                original_url = VALUES(original_url),
-                affiliate_link = VALUES(affiliate_link),
-                affiliate_short_link = VALUES(affiliate_short_link),
-                price_usd = VALUES(price_usd),
-                discount_pct = VALUES(discount_pct),
-                priority_weight = VALUES(priority_weight),
-                rating = VALUES(rating),
-                sales = VALUES(sales),
-                category_id = VALUES(category_id),
-                partner_id = VALUES(partner_id),
-                title = VALUES(title),
-                source_job_id = VALUES(source_job_id),
-                verified_at = NOW()
-        ");
+        if ($hasAvpExtra) {
+            $stUpsertAvp = $pdo->prepare("
+                INSERT INTO affiliate_verified_products
+                    (product_id, url_hash, original_url, affiliate_link, affiliate_short_link,
+                     price_usd, discount_pct, priority_weight, rating, sales,
+                     category_id, partner_id, title, dhgate_id, brand, is_active, source_job_id, verified_at)
+                VALUES
+                    (:product_id, UNHEX(MD5(:original_url)), :orig_store, :affiliate_link, :affiliate_short_link,
+                     :price_usd, :discount_pct, :priority_weight, :rating, :sales,
+                     :category_id, :partner_id, :title, :dhgate_id, :brand, :is_active, :source_job_id, NOW())
+                ON DUPLICATE KEY UPDATE
+                    product_id = VALUES(product_id),
+                    original_url = VALUES(original_url),
+                    affiliate_link = VALUES(affiliate_link),
+                    affiliate_short_link = VALUES(affiliate_short_link),
+                    price_usd = VALUES(price_usd),
+                    discount_pct = VALUES(discount_pct),
+                    priority_weight = VALUES(priority_weight),
+                    rating = VALUES(rating),
+                    sales = VALUES(sales),
+                    category_id = VALUES(category_id),
+                    partner_id = VALUES(partner_id),
+                    title = VALUES(title),
+                    dhgate_id = VALUES(dhgate_id),
+                    brand = VALUES(brand),
+                    is_active = VALUES(is_active),
+                    source_job_id = VALUES(source_job_id),
+                    verified_at = NOW()
+            ");
+        } else {
+            $stUpsertAvp = $pdo->prepare("
+                INSERT INTO affiliate_verified_products
+                    (product_id, url_hash, original_url, affiliate_link, affiliate_short_link,
+                     price_usd, discount_pct, priority_weight, rating, sales,
+                     category_id, partner_id, title, source_job_id, verified_at)
+                VALUES
+                    (:product_id, UNHEX(MD5(:original_url)), :orig_store, :affiliate_link, :affiliate_short_link,
+                     :price_usd, :discount_pct, :priority_weight, :rating, :sales,
+                     :category_id, :partner_id, :title, :source_job_id, NOW())
+                ON DUPLICATE KEY UPDATE
+                    product_id = VALUES(product_id),
+                    original_url = VALUES(original_url),
+                    affiliate_link = VALUES(affiliate_link),
+                    affiliate_short_link = VALUES(affiliate_short_link),
+                    price_usd = VALUES(price_usd),
+                    discount_pct = VALUES(discount_pct),
+                    priority_weight = VALUES(priority_weight),
+                    rating = VALUES(rating),
+                    sales = VALUES(sales),
+                    category_id = VALUES(category_id),
+                    partner_id = VALUES(partner_id),
+                    title = VALUES(title),
+                    source_job_id = VALUES(source_job_id),
+                    verified_at = NOW()
+            ");
+        }
         $stUpdateProduct = $pdo->prepare("
             UPDATE products
             SET affiliate_link = :affiliate_link,
@@ -323,25 +377,41 @@ function processAffiliateLinkJob(PDO $pdo, array $job, string $root, bool $force
         ");
 
         foreach ($urlChunks as $chunk) {
-            // Query both exact https:// and http:// variants just in case legacy rows use http://
-            $lookupUrls = $chunk;
-            foreach ($chunk as $u) {
-                if (str_starts_with($u, 'https://')) {
-                    $lookupUrls[] = 'http://' . substr($u, 8);
+            if ($useUrlLookup) {
+                $hashPlaceholders = implode(',', array_fill(0, count($chunk), 'UNHEX(MD5(?))'));
+                $sql = "
+                    SELECT p.id, p.slug, p.product_url, p.category_id, p.partner_id, p.title, p.dhgate_id, p.brand,
+                           p.price_usd, p.discount_pct, p.priority_weight, p.commission_tier, p.rating, p.sales,
+                           p.image_url, p.active, p.status
+                    FROM product_url_lookup lut
+                    JOIN products p ON p.id = lut.product_id
+                    WHERE lut.url_hash IN ({$hashPlaceholders})
+                ";
+                $st = $pdo->prepare($sql);
+                $st->execute($chunk);
+                $foundRows = $st->fetchAll(PDO::FETCH_ASSOC);
+            } else {
+                // Legacy fallback before backfill completes
+                $lookupUrls = $chunk;
+                foreach ($chunk as $u) {
+                    if (str_starts_with($u, 'https://')) {
+                        $lookupUrls[] = 'http://' . substr($u, 8);
+                    }
                 }
-            }
-            $lookupUrls = array_values(array_unique($lookupUrls));
-            $ph = implode(',', array_fill(0, count($lookupUrls), '?'));
+                $lookupUrls = array_values(array_unique($lookupUrls));
+                $ph = implode(',', array_fill(0, count($lookupUrls), '?'));
 
-            $sql = "
-                SELECT id, product_url, category_id, partner_id, title, price_usd, discount_pct,
-                       priority_weight, commission_tier, rating, sales, image_url, active, status
-                FROM products
-                WHERE product_url IN ({$ph})
-            ";
-            $st = $pdo->prepare($sql);
-            $st->execute($lookupUrls);
-            $foundRows = $st->fetchAll(PDO::FETCH_ASSOC);
+                $sql = "
+                    SELECT id, slug, product_url, category_id, partner_id, title, dhgate_id, brand,
+                           price_usd, discount_pct, priority_weight, commission_tier, rating, sales,
+                           image_url, active, status
+                    FROM products
+                    WHERE product_url IN ({$ph})
+                ";
+                $st = $pdo->prepare($sql);
+                $st->execute($lookupUrls);
+                $foundRows = $st->fetchAll(PDO::FETCH_ASSOC);
+            }
 
             // Group matched DB rows by normalized URL
             $grouped = [];
@@ -402,7 +472,7 @@ function processAffiliateLinkJob(PDO $pdo, array $job, string $root, bool $force
                     $stCheckExisting->execute([$origNorm]);
                     $alreadyExists = $stCheckExisting->fetchColumn() !== false;
 
-                    $stUpsertAvp->execute([
+                    $avpParams = [
                         ':product_id'           => $productId,
                         ':original_url'         => $origNorm,
                         ':orig_store'           => $origNorm,
@@ -417,7 +487,18 @@ function processAffiliateLinkJob(PDO $pdo, array $job, string $root, bool $force
                         ':partner_id'           => (int) $winner['partner_id'],
                         ':title'                => mb_substr((string) ($winner['title'] ?? ''), 0, 255),
                         ':source_job_id'        => $jobId,
-                    ]);
+                    ];
+                    if ($hasAvpExtra) {
+                        $avpParams[':dhgate_id'] = !empty($winner['dhgate_id']) ? (string) $winner['dhgate_id'] : null;
+                        $avpParams[':brand'] = !empty($winner['brand']) ? mb_substr((string) $winner['brand'], 0, 150) : null;
+                        $avpParams[':is_active'] = ((int) $winner['active'] === 1 && ($winner['status'] ?? '') === 'active') ? 1 : 0;
+                    }
+                    $stUpsertAvp->execute($avpParams);
+
+                    $touchedCatIds[(int) $winner['category_id']] = true;
+                    if (!empty($winner['slug']) && count($touchedProductSlugs) < 100) {
+                        $touchedProductSlugs[(string) $winner['slug']] = true;
+                    }
 
                     $stUpdateProduct->execute([
                         ':affiliate_link' => $entry['long'],
@@ -448,6 +529,35 @@ function processAffiliateLinkJob(PDO $pdo, array $job, string $root, bool $force
 
         // Refresh fast verified-only catalog stats cache
         refreshVerifiedCatalogStatsCache($pdo, $root);
+
+        // Invalidate local CatalogCache for affected namespaces (preserves unrelated entries)
+        if ($counters['new_verified'] > 0 || $counters['updated_products'] > 0) {
+            require_once __DIR__ . '/cache.php';
+            $namespaces = ['home', 'counts', 'search', 'suggest', 'related', 'product', 'html'];
+            foreach (array_keys($touchedCatIds) as $cid) {
+                $namespaces[] = 'cat_' . (int) $cid;
+            }
+            CatalogCache::instance()->flushNamespaces($namespaces);
+
+            // Selective Cloudflare edge purge (files list, max 30/batch, never purge_everything)
+            require_once __DIR__ . '/cloudflare_cache.php';
+            $baseUrl = rtrim(defined('SITE_URL') ? SITE_URL : 'https://finds.mrhubcompara.com', '/');
+            $purgeUrls = [$baseUrl . '/'];
+            try {
+                $catSlugs = $pdo->query("SELECT id, slug FROM categories WHERE active = 1")->fetchAll(PDO::FETCH_KEY_PAIR);
+                foreach (array_keys($touchedCatIds) as $cid) {
+                    if (isset($catSlugs[$cid])) {
+                        $purgeUrls[] = $baseUrl . '/category/' . $catSlugs[$cid];
+                    }
+                }
+            } catch (Throwable) {
+            }
+            foreach (array_keys($touchedProductSlugs) as $pSlug) {
+                $purgeUrls[] = $baseUrl . '/produto/' . $pSlug;
+            }
+            $purgeUrls[] = $baseUrl . '/sitemap.xml';
+            cfPurgeUrls($purgeUrls);
+        }
 
         // Optionally rebuild sitemap immediately if requested
         $sitemapRebuilt = false;

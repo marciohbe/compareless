@@ -48,6 +48,18 @@ $rebuildSitemapAtEnd = array_key_exists('rebuild-sitemap-at-end', $opts);
 try {
     $pdo = getPDO();
 
+    // Auto-recover any job stuck in 'processing' for > 45 minutes (e.g., killed by hosting wall-clock cap)
+    $recovered = $pdo->exec("
+        UPDATE affiliate_link_jobs
+        SET status = 'queued',
+            started_at = NULL,
+            error_message = CONCAT(COALESCE(error_message, ''), ' [auto-recovered from stale processing]')
+        WHERE status = 'processing' AND started_at < DATE_SUB(NOW(), INTERVAL 45 MINUTE)
+    ");
+    if ($recovered > 0) {
+        echo "Recovered {$recovered} stale processing job(s) back to queued.\n";
+    }
+
     if ($onlyJobId !== '') {
         $st = $pdo->prepare("SELECT * FROM affiliate_link_jobs WHERE job_id = ? LIMIT 1");
         $st->execute([$onlyJobId]);

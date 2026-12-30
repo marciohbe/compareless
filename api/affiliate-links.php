@@ -16,11 +16,13 @@
 declare(strict_types=1);
 
 header('Content-Type: application/json; charset=UTF-8');
-header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
 
 require_once __DIR__ . '/../config/config.php';
+require_once __DIR__ . '/../includes/tracking_protection.php';
 require_once __DIR__ . '/../includes/affiliate_links.php';
+
+emitPrivateNoCacheHeaders();
 
 function apiJson(int $code, array $payload): void
 {

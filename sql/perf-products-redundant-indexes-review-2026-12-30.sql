@@ -1,0 +1,32 @@
+-- ============================================================
+-- REVIEW ONLY — DO NOT AUTO-EXECUTE
+-- MrHub Compara (finds.mrhubcompara.com)
+-- sql/perf-products-redundant-indexes-review-2026-12-30.sql
+--
+-- Findings from SHOW INDEX FROM products (Percona 5.7.44-48, ~1.5M rows, 1.18 GB indexes):
+--   1. `idx_products_partner_active` (partner_id, active): card=1,1 (only 1 partner)
+--   2. `idx_products_status_id` (status, id): status card=1; `id` is already PRIMARY KEY
+--   3. `idx_products_commission_tier` (commission_tier): card=7 (low selectivity standalone)
+--   4. `idx_products_priority_weight` (priority_weight): card=7 (low selectivity standalone)
+--   5. `idx_products_active_discount` (active, discount_pct): active card=1; discount card=222
+--
+-- Before running any DROP INDEX, verify zero queries rely on it via SHOW PROCESSLIST / performance_schema.
+-- In MySQL 5.7, DROP INDEX uses ALGORITHM=INPLACE, LOCK=NONE (fast metadata drop).
+-- ============================================================
+
+-- CANDIDATE DROPS (run manually one by one after review):
+-- ALTER TABLE `products`
+--   DROP INDEX `idx_products_partner_active`,
+--   DROP INDEX `idx_products_status_id`,
+--   DROP INDEX `idx_products_commission_tier`,
+--   DROP INDEX `idx_products_priority_weight`,
+--   DROP INDEX `idx_products_active_discount`,
+--   ALGORITHM=INPLACE, LOCK=NONE;
+
+-- ROLLBACK (re-create any dropped index):
+-- ALTER TABLE `products`
+--   ADD KEY `idx_products_partner_active` (`partner_id`, `active`),
+--   ADD KEY `idx_products_status_id` (`status`, `id`),
+--   ADD KEY `idx_products_commission_tier` (`commission_tier`),
+--   ADD KEY `idx_products_priority_weight` (`priority_weight`),
+--   ADD KEY `idx_products_active_discount` (`active`, `discount_pct`);

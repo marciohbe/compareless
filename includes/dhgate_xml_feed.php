@@ -436,6 +436,8 @@ function upsertDhgateBatch(PDO $pdo, array $batch, int $partnerDbId, string $syn
 
         // 2. Multi-row INSERT ... ON DUPLICATE KEY UPDATE
         // Note: `slug` is intentionally NOT overwritten on update to preserve SEO URL stability.
+        // Note: `affiliate_link` is NEVER overwritten for products that already have a verified
+        // official DHgate link in `affiliate_verified_products` (protects monetization attribution).
         $rowTemplate = '(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,\'active\',?)';
         $valuesSql = implode(',', array_fill(0, count($items), $rowTemplate));
 
@@ -465,7 +467,7 @@ function upsertDhgateBatch(PDO $pdo, array $batch, int $partnerDbId, string $syn
                 commission_rate    = VALUES(commission_rate),
                 brand              = VALUES(brand),
                 image_url          = VALUES(image_url),
-                affiliate_link     = VALUES(affiliate_link),
+                affiliate_link     = IF(EXISTS(SELECT 1 FROM affiliate_verified_products avp WHERE avp.product_id = products.id), products.affiliate_link, VALUES(affiliate_link)),
                 product_url        = VALUES(product_url),
                 availability       = VALUES(availability),
                 description        = VALUES(description),
@@ -549,6 +551,29 @@ function upsertDhgateBatch(PDO $pdo, array $batch, int $partnerDbId, string $syn
             $pdo->prepare("INSERT INTO price_history (product_id, price) VALUES {$histValues}")->execute($histParams);
         }
 
+        // 5. Keep sidecar `product_url_lookup` synchronized when installed (zero error if missing)
+        try {
+            $allDhIds = array_keys($deduped);
+            $phAll = implode(',', array_fill(0, count($allDhIds), '?'));
+            $stLut = $pdo->prepare("
+                INSERT INTO product_url_lookup (url_hash, product_id, is_active, priority_weight, has_tier)
+                SELECT UNHEX(MD5(TRIM(TRAILING '/' FROM SUBSTRING_INDEX(SUBSTRING_INDEX(REPLACE(product_url, 'http://', 'https://'), '?', 1), '#', 1)))),
+                       id,
+                       IF(active = 1 AND status = 'active', 1, 0),
+                       priority_weight,
+                       IF(commission_tier IS NOT NULL AND commission_tier <> '', 1, 0)
+                FROM products
+                WHERE dhgate_id IN ({$phAll}) AND product_url IS NOT NULL AND product_url <> ''
+                ON DUPLICATE KEY UPDATE
+                    is_active = VALUES(is_active),
+                    priority_weight = VALUES(priority_weight),
+                    has_tier = VALUES(has_tier)
+            ");
+            $stLut->execute($allDhIds);
+        } catch (Throwable) {
+            // Sidecar table not yet installed — safe no-op
+        }
+
         $pdo->commit();
         return ['new' => $newCount, 'updated' => $updatedCount];
     } catch (Throwable $e) {
@@ -577,7 +602,15 @@ function markFeedOutOfStockBatch(PDO $pdo, array $dhgateIds): int
         WHERE dhgate_id IN ({$placeholders}) AND status != 'out_of_stock'
     ");
     $st->execute($dhgateIds);
-    return $st->rowCount();
+    $affected = $st->rowCount();
+    if ($affected > 0) {
+        try {
+            $pdo->prepare("UPDATE affiliate_verified_products avp JOIN products p ON p.id = avp.product_id SET avp.is_active = 0 WHERE p.dhgate_id IN ({$placeholders})")
+                ->execute($dhgateIds);
+        } catch (Throwable) {
+        }
+    }
+    return $affected;
 }
 
 /**

@@ -95,4 +95,89 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
   });
+
+  // 6. Debounced, abortable search autocomplete (/api/search-suggest)
+  const searchInput = document.getElementById('header-search-input');
+  const suggestBox = document.getElementById('search-suggest-list');
+  if (searchInput && suggestBox) {
+    let debounceTimer = null;
+    let activeController = null;
+    let lastQuery = '';
+
+    const hideSuggest = () => {
+      suggestBox.hidden = true;
+      suggestBox.innerHTML = '';
+      searchInput.setAttribute('aria-expanded', 'false');
+    };
+
+    const escapeHtml = (str) => String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+    const renderSuggestions = (items, q) => {
+      if (!Array.isArray(items) || items.length === 0) {
+        hideSuggest();
+        return;
+      }
+      const rows = items.map((it) => {
+        const href = '/produto/' + encodeURIComponent(it.slug || '');
+        const img = it.image_url
+          ? `<img src="${escapeHtml(it.image_url)}" alt="" width="40" height="40" loading="lazy" decoding="async">`
+          : '<span class="suggest-thumb-placeholder" aria-hidden="true"></span>';
+        const price = Number(it.price_usd || 0).toFixed(2);
+        return `<a class="suggest-item" role="option" href="${href}">${img}<span class="suggest-meta"><span class="suggest-title">${escapeHtml(it.title || '')}</span><span class="suggest-sub">${escapeHtml(it.category_name || 'Deals')} · <strong>$${price}</strong></span></span></a>`;
+      }).join('');
+      const allLink = `<a class="suggest-all" href="/search?q=${encodeURIComponent(q)}">View all results for “${escapeHtml(q)}” →</a>`;
+      suggestBox.innerHTML = rows + allLink;
+      suggestBox.hidden = false;
+      searchInput.setAttribute('aria-expanded', 'true');
+    };
+
+    const fetchSuggestions = (q) => {
+      if (activeController) {
+        activeController.abort();
+      }
+      activeController = new AbortController();
+      const url = '/api/search-suggest?q=' + encodeURIComponent(q);
+      fetch(url, { signal: activeController.signal, headers: { 'Accept': 'application/json' } })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data && data.ok && searchInput.value.trim() === q) {
+            renderSuggestions(data.items || [], q);
+          }
+        })
+        .catch(() => { /* aborted or network error — fail silently */ });
+    };
+
+    searchInput.addEventListener('input', () => {
+      const q = searchInput.value.trim();
+      if (debounceTimer) clearTimeout(debounceTimer);
+      if (q.length < 2) {
+        if (activeController) activeController.abort();
+        lastQuery = '';
+        hideSuggest();
+        return;
+      }
+      if (q === lastQuery) return;
+      debounceTimer = setTimeout(() => {
+        lastQuery = q;
+        fetchSuggestions(q);
+      }, 250);
+    });
+
+    searchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        hideSuggest();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!suggestBox.hidden && !e.target.closest('.search-form')) {
+        hideSuggest();
+      }
+    });
+  }
 });

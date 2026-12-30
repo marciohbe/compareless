@@ -19,8 +19,11 @@ $nextUrl = $nextUrl ?? null;
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;700;800&family=Rubik:wght@500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/assets/css/style.css?v=20261221">
+<link rel="stylesheet" href="/assets/css/style.min.css?v=20261230">
 <link rel="icon" href="/assets/img/favicon.png" type="image/png">
+<?php if (!empty($preloadLcpImage)): ?>
+<link rel="preload" as="image" href="<?= esc((string) $preloadLcpImage) ?>" fetchpriority="high">
+<?php endif; ?>
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-KBX2LM8Z"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -85,12 +88,13 @@ $nextUrl = $nextUrl ?? null;
       </span>
     </a>
 
-    <form class="search-form" action="/search" method="get" role="search">
+    <form class="search-form" action="/search" method="get" role="search" autocomplete="off">
       <label class="sr-only" for="header-search-input">Search DHgate deals</label>
-      <input id="header-search-input" type="search" name="q" placeholder="Search 1M+ DHgate deals (earbuds, smartwatch, jacket, lamp)..." value="<?= esc($_GET['q'] ?? '') ?>">
+      <input id="header-search-input" type="search" name="q" placeholder="Search verified DHgate deals (earbuds, smartwatch, jacket, SKU)..." value="<?= esc($_GET['q'] ?? '') ?>" aria-autocomplete="list" aria-controls="search-suggest-list" aria-expanded="false">
       <button type="submit" class="search-submit" aria-label="Search deals">
         <?= uiIcon('search', 'icon') ?><span>Search</span>
       </button>
+      <div id="search-suggest-list" class="search-suggest" role="listbox" hidden></div>
     </form>
 
     <div class="header-actions">

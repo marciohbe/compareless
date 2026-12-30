@@ -1,5 +1,6 @@
 <?php
 $bodyClass = 'has-sticky-cta';
+$preloadLcpImage = !empty($p['image_url']) ? (string) $p['image_url'] : '';
 include __DIR__ . '/header.php';
 
 $dealH1 = $p['h1'] ?? $p['clean_title'] ?? $p['title'];

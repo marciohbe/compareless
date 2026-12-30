@@ -9,6 +9,8 @@
  */
 declare(strict_types=1);
 require_once __DIR__ . '/config/config.php';
+require_once __DIR__ . '/includes/tracking_protection.php';
+require_once __DIR__ . '/includes/cache.php';
 require_once __DIR__ . '/includes/db.php';
 require_once __DIR__ . '/includes/seo.php';
 require_once __DIR__ . '/includes/catalog_navigation.php';
@@ -21,19 +23,35 @@ $validPage = is_scalar($rawPage) && preg_match('/^[1-9][0-9]*$/D', (string) $raw
 $page = $validPage ? (int) $rawPage : 1;
 const MAX_LISTING_PAGES = 200; // Prevents huge OFFSET scans (e.g. OFFSET 195840 / 1675344) that cause MySQL 2006 disconnects.
 
-// Set public browser/proxy caching on cacheable catalog GET pages (no session cookies).
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
-    if (in_array($route, ['home', 'categoria', 'category', 'produto', 'partner', 'about', 'how-it-works', 'privacy-policy'], true)) {
-        header('Cache-Control: public, max-age=300, stale-while-revalidate=600');
-    } elseif (in_array($route, ['search', '404', '410'], true)) {
-        header('Cache-Control: no-store');
+// Centralized Affiliate Tracking Protection Layer (fail-closed)
+$cacheDecision = classifyRequestCacheability($route, $_GET, $_SERVER, $_COOKIE);
+$isHtmlCacheable = $cacheDecision['cacheable'];
+$htmlCache = CatalogCache::instance();
+$htmlCacheKey = null;
+
+if ($isHtmlCacheable) {
+    // Allowlist only non-tracking query parameters inside the HTML cache key
+    $safeQuery = array_intersect_key($_GET, array_flip(['rota', 'slug', 'pagina', 'category_id', 'partner_id', 'price_min', 'price_max', 'rating_min', 'ordem']));
+    $htmlCacheKey = $htmlCache->buildKey('html', ['r' => $route, 's' => $slug, 'p' => $page, 'q' => $safeQuery]);
+    $hitMeta = $htmlCache->getMeta($htmlCacheKey, false);
+    if ($hitMeta['hit'] && is_string($hitMeta['value']) && $hitMeta['value'] !== '') {
+        emitPublicCacheHeaders($cacheDecision['ttl'], min(600, $cacheDecision['ttl']));
+        header('X-MrHub-Cache: HIT');
+        echo $hitMeta['value'];
+        exit;
     }
+    emitPublicCacheHeaders($cacheDecision['ttl'], min(600, $cacheDecision['ttl']));
+    header('X-MrHub-Cache: MISS');
+} else {
+    emitPrivateNoCacheHeaders();
+    header('X-MrHub-Cache: BYPASS-' . strtoupper($cacheDecision['reason']));
 }
 
 // Guard against bot/crawler deep-OFFSET attacks on listing routes.
 if (in_array($route, ['home', 'partner', 'search'], true) && $page > MAX_LISTING_PAGES) {
     http_response_code(404);
-    header('Cache-Control: no-store');
+    emitPrivateNoCacheHeaders();
+    $isHtmlCacheable = false;
     $robotsMeta = 'noindex, follow';
     $title = 'Page Not Found | MrHub Compara';
     $desc = 'This archive page exceeds the maximum browsing depth. Explore top deals on MrHub Compara.';
@@ -95,9 +113,10 @@ $order = in_array($_GET['ordem'] ?? '', ['priority', 'discount', 'price-asc', 'p
 
 function archiveNotFound(): void
 {
-    global $categorias, $partners;
+    global $categorias, $partners, $isHtmlCacheable;
+    $isHtmlCacheable = false;
     http_response_code(404);
-    header('Cache-Control: no-store');
+    emitPrivateNoCacheHeaders();
     $robotsMeta = 'noindex, follow';
     $title = 'Page Not Found | MrHub Compara';
     $desc = 'This catalog page does not exist. Browse the available departments.';
@@ -115,6 +134,10 @@ if ($route === 'home' && !hasCatalogFilterParams(true) && isset($_GET['pagina'])
 if (preg_match('~/page/0*1/?$~', $publicPath) && in_array($route, ['home', 'category', 'categoria', 'partner'], true)) {
     $basePath = preg_replace('~/page/0*1/?$~', '', $publicPath) ?: '/';
     header('Location: ' . SITE_URL . catalogPageUrl($basePath, 1, $_GET), true, 301); exit;
+}
+
+if ($isHtmlCacheable && $htmlCacheKey !== null) {
+    ob_start();
 }
 
 switch ($route) {
@@ -154,7 +177,9 @@ switch ($route) {
     case 'category':
         $cat = getCategoryBySlug($pdo, $slug);
         if (!$cat) {
+            $isHtmlCacheable = false;
             http_response_code(404);
+            emitPrivateNoCacheHeaders();
             $robotsMeta = 'noindex, follow';
             $title = 'Page Not Found | MrHub Compara';
             $desc = 'The category you looked for does not exist. See today’s top deals on MrHub Compara.';
@@ -214,7 +239,9 @@ switch ($route) {
     case 'produto':
         $p = getProductBySlug($pdo, $slug);
         if (!$p) {
+            $isHtmlCacheable = false;
             http_response_code(404);
+            emitPrivateNoCacheHeaders();
             $robotsMeta = 'noindex, follow';
             $title = 'Page Not Found | MrHub Compara';
             $desc = 'The product you looked for does not exist. See today’s top deals on MrHub Compara.';
@@ -224,7 +251,9 @@ switch ($route) {
         }
         // Only products with a verified affiliate link from the POST ingestion pipeline are shown.
         if (empty($p['verified_product_id'])) {
-            header('Cache-Control: no-store');
+            $isHtmlCacheable = false;
+            if (ob_get_level() > 0) { ob_end_clean(); }
+            emitPrivateNoCacheHeaders();
             $catTarget = !empty($p['category_slug']) ? (SITE_URL . '/category/' . rawurlencode((string) $p['category_slug'])) : (SITE_URL . '/');
             header('Location: ' . $catTarget, true, 302);
             exit;
@@ -238,11 +267,13 @@ switch ($route) {
         $ogImage = $p['image_url'] ?? '';
         $ogType = 'product';
         $canonical = SITE_URL . '/produto/' . $p['slug'];
-        $mrhubSeo = MrHubSeoAdapter::findForProduct(
-            $pdo,
-            (string) $p['id'],
-            !empty($p['dhgate_id']) ? (string) $p['dhgate_id'] : (!empty($p['awin_product_id']) ? (string) $p['awin_product_id'] : null)
-        );
+        $mrhubSeo = $htmlCache->remember('product_seo', ['id' => (string) $p['id']], CACHE_TTL_PRODUCT, static function () use ($pdo, $p): ?array {
+            return MrHubSeoAdapter::findForProduct(
+                $pdo,
+                (string) $p['id'],
+                !empty($p['dhgate_id']) ? (string) $p['dhgate_id'] : (!empty($p['awin_product_id']) ? (string) $p['awin_product_id'] : null)
+            );
+        }, 300);
         if ($mrhubSeo !== null && in_array((string) ($mrhubSeo['publication_status'] ?? ''), ['approved', 'published'], true)) {
             $extTitle = trim((string) ($mrhubSeo['seo_title'] ?? ''));
             if ($extTitle !== '' && mb_strlen($extTitle, 'UTF-8') >= 25 && mb_strlen($extTitle, 'UTF-8') <= 60) {
@@ -265,7 +296,9 @@ switch ($route) {
     case 'partner':
         $partner = getPartnerBySlug($pdo, $slug);
         if (!$partner) {
+            $isHtmlCacheable = false;
             http_response_code(404);
+            emitPrivateNoCacheHeaders();
             $robotsMeta = 'noindex, follow';
             $title = 'Page Not Found | MrHub Compara';
             $desc = 'The store page you looked for does not exist. See today’s top deals on MrHub Compara.';
@@ -351,7 +384,9 @@ switch ($route) {
         break;
 
     default:
+        $isHtmlCacheable = false;
         http_response_code(404);
+        emitPrivateNoCacheHeaders();
         $robotsMeta = 'noindex, follow';
         $title = 'Page Not Found | MrHub Compara';
         $desc = 'The page you looked for does not exist. See today’s top deals on the MrHub Compara home page.';
@@ -359,4 +394,12 @@ switch ($route) {
         $canonical = SITE_URL . '/';
         include __DIR__ . '/templates/404.php';
         break;
+}
+
+if (ob_get_level() > 0 && $htmlCacheKey !== null) {
+    $renderedHtml = (string) ob_get_clean();
+    if ($isHtmlCacheable && http_response_code() === 200 && !responseHasSetCookie() && $renderedHtml !== '') {
+        $htmlCache->set($htmlCacheKey, $renderedHtml, $cacheDecision['ttl']);
+    }
+    echo $renderedHtml;
 }

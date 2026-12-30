@@ -60,13 +60,13 @@ $verifiedIso = geoLastVerifiedIso();
       <span class="spotlight-tag"><?= uiIcon('bolt', 'icon icon-sm') ?>Hot</span>
     </div>
     <div class="spotlight-list">
-      <?php foreach ($spotlightDeals as $sp):
+      <?php foreach ($spotlightDeals as $spIdx => $sp):
         $spTitle = $sp['clean_title'] ?? $sp['h1'] ?? $sp['title'];
       ?>
         <a class="spotlight-item" href="/produto/<?= esc($sp['slug']) ?>">
           <span class="spotlight-thumb">
             <?php if (!empty($sp['image_url'])): ?>
-              <img src="<?= esc($sp['image_url']) ?>" alt="<?= esc($spTitle) ?>" loading="lazy" width="62" height="62">
+              <img src="<?= esc($sp['image_url']) ?>" alt="<?= esc($spTitle) ?>" loading="eager" decoding="async"<?= $spIdx === 0 ? ' fetchpriority="high"' : '' ?> width="62" height="62">
             <?php endif; ?>
           </span>
           <span class="spotlight-meta">

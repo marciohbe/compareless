@@ -38,6 +38,6 @@
     </div>
   </div>
 </footer>
-<script src="/assets/js/main.js?v=20261219" defer></script>
+<script src="/assets/js/main.js?v=20261230" defer></script>
 </body>
 </html>

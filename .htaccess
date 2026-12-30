@@ -28,6 +28,9 @@ RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 RewriteRule ^api/affiliate-links/upload/?$ api/affiliate-links.php?action=upload [L,QSA]
 RewriteRule ^api/affiliate-links/status/?$ api/affiliate-links.php?action=status [L,QSA]
 
+# Lightweight public search autocomplete API
+RewriteRule ^api/search-suggest/?$ api/search-suggest.php [L,QSA]
+
     # BEGIN MRHUB BOT & PAGINATION GUARD
     # Bloqueia apenas scrapers sem retorno GEO (mantem Google, Bing, Apple, OpenAI/GPTBot/OAI-SearchBot, ClaudeBot, PerplexityBot, Meta AI e robots.txt/llms.txt liberados)
     RewriteCond %{ENV:REDIRECT_STATUS} ^$
